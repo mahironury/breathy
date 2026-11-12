@@ -45,6 +45,9 @@ struct MenuPanel: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .frame(width: 320)
+        // İçerik kısalınca pencere de küçülsün (macOS 26'da kendiliğinden küçülmüyordu).
+        .background(PanelWindowFitter(height: scrollContentHeight > 0
+                                      ? min(scrollContentHeight, maxScrollHeight) + footerHeight : 0))
         .animation(.easeInOut(duration: 0.2), value: model.flash)
         .animation(.spring(duration: 0.45, bounce: 0.3), value: model.celebration)
         .onAppear { model.panelOpened() }

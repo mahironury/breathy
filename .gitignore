@@ -16,3 +16,7 @@ scripts/version-guard.sh
 scripts/setup-hooks.sh
 scripts/make-icon.sh
 scripts/make-icon.swift
+
+# Sürüm görevlisi (sadece bu Mac)
+scripts/surum.sh
+.release/

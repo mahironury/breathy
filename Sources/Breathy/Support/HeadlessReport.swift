@@ -141,25 +141,62 @@ enum UISmokeTest {
     static func schedule(model: AppModel, out: URL) {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
-            MenuPanel.previewScreenHeight = smallScreenHeight  // kaydırılan panel yolunu da dener
             let button = StatusItemMenu.statusButton()
-            button?.performClick(nil)  // menü çubuğu panelini aç (kullanıcının tıklaması gibi)
+            @MainActor func panelWindow() -> NSWindow? {
+                NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("MenuBarExtra") }
+            }
+            /// Paneli aç ya da kapat ve gerçekten açılıp kapandığını bekle (gerekirse bir kez daha tıkla).
+            @MainActor func setPanel(open: Bool) async {
+                for _ in 0..<3 {
+                    if (panelWindow() != nil) == open { return }
+                    NSApp.activate()
+                    button?.performClick(nil)
+                    for _ in 0..<20 where (panelWindow() != nil) != open {
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                }
+            }
+
+            // 1. Küçük ekran: panel sığmalı (orta bölüm kaydırılır), boşta işlemci harcamamalı.
+            MenuPanel.previewScreenHeight = smallScreenHeight
+            await setPanel(open: true)  // menü çubuğu panelini aç (kullanıcının tıklaması gibi)
             try? await Task.sleep(for: .seconds(1))
-            let panel = NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("MenuBarExtra") }
+            let panelHeight = panelWindow()?.frame.height ?? -1
             let cpu0 = cpuSeconds(), mem0 = residentMB(), t0 = Date()
             try? await Task.sleep(for: .seconds(5))
             let cpu = cpuSeconds() - cpu0
+            let wall = Date().timeIntervalSince(t0)
+
+            // 2. Simgeye sağ tık: menü açılmalı, içinde Çık olmalı.
             let titles = await rightClickMenuTitles()
+            await setPanel(open: false)
+            try? await Task.sleep(for: .milliseconds(300))
+
+            // 3. İçerik kısalınca pencere de küçülmeli (0.2.5 (8)'de macOS 26'da tarama başlayınca eski
+            //    çerçeve kalıyordu). Panel ekran boyunda açılır, sonra tarama başlayınca içerik kısalır.
+            MenuPanel.previewScreenHeight = 760
+            await setPanel(open: true)
+            try? await Task.sleep(for: .seconds(1))
+            let tallHeight = panelWindow()?.frame.height ?? -1
+            model.startScan()
+            try? await Task.sleep(for: .milliseconds(1500))
+            let shrunkWindow = panelWindow().map { $0.contentRect(forFrameRect: $0.frame).height } ?? -1
+            let shrunkTarget = PanelWindowFitter.lastTarget
+            model.cancelScan()
+
             let report: [String: Double] = [
                 "panelOpened": button == nil ? 0 : 1,
                 "idleCPUSeconds": cpu,
-                "wallSeconds": Date().timeIntervalSince(t0),
+                "wallSeconds": wall,
                 "memoryStartMB": mem0,
                 "memoryEndMB": residentMB(),
-                "panelHeight": Double(panel?.frame.height ?? -1),
+                "panelHeight": Double(panelHeight),
                 "screenLimit": Double(smallScreenHeight),
                 "contextMenuItems": Double(titles.count),
                 "contextMenuQuit": titles.contains("Breathy'den çık") ? 1 : 0,
+                "resizeTallHeight": Double(tallHeight),
+                "resizeWindowHeight": Double(shrunkWindow),
+                "resizeContentHeight": Double(shrunkTarget),
             ]
             let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
             try? data?.write(to: out)
