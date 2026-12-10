@@ -205,9 +205,35 @@ enum UISmokeTest {
     }
 }
 
+/// Güvenlik denetimi raporu (yayın görevlisi, paketi yapan Mac'in temiz olduğunu bununla doğrular).
+///   open -n -W Breathy.app --args --security-report <çıktı.json>
+@MainActor
+enum SecurityReportTool {
+    static var outputPath: URL? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "--security-report"), i + 1 < args.count else { return nil }
+        return URL(fileURLWithPath: args[i + 1])
+    }
+
+    static func run(into url: URL) {
+        Task { @MainActor in
+            let report = await Task.detached(priority: .userInitiated) { SecurityScanner().run() }.value
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try? encoder.encode(report).write(to: url)
+            NSApp.terminate(nil)
+        }
+    }
+}
+
 @MainActor
 enum DevTools {
     static func run(model: AppModel) -> Bool {
+        if let out = SecurityReportTool.outputPath {
+            SecurityReportTool.run(into: out)
+            return true
+        }
         // Duman testi uygulamayı normal açar (false döner), sadece ölçümü zamanlar.
         if let out = UISmokeTest.outputPath {
             UISmokeTest.schedule(model: model, out: out)

@@ -29,6 +29,31 @@ enum SystemLinks {
         NSWorkspace.shared.open(url)
     }
 
+    /// Güvenlik bulgusunun önerdiği yer: Finder ya da Sistem Ayarları'nın ilgili bölümü.
+    static func perform(_ action: SecurityAction, path: String?) {
+        let pane: String
+        switch action {
+        case .revealInFinder:
+            guard let path else { return }
+            let url = URL(fileURLWithPath: path)
+            if FileManager.default.fileExists(atPath: path) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else {
+                NSWorkspace.shared.open(url.deletingLastPathComponent())
+            }
+            return
+        case .openSharingSettings: pane = "com.apple.Sharing-Settings.extension"
+        case .openLoginItemsSettings: pane = "com.apple.LoginItems-Settings.extension"
+        case .openPrivacySecuritySettings: pane = "com.apple.settings.PrivacySecurity.extension"
+        case .openFileVaultSettings: pane = "com.apple.settings.PrivacySecurity.extension?FileVault"
+        case .openFirewallSettings: pane = "com.apple.Network-Settings.extension?Firewall"
+        case .openNetworkSettings: pane = "com.apple.Network-Settings.extension"
+        case .openUsersSettings: pane = "com.apple.Users-Groups-Settings.extension"
+        case .openProfilesSettings: pane = "com.apple.Profiles-Settings.extension"
+        }
+        if let url = URL(string: "x-apple.systempreferences:" + pane) { NSWorkspace.shared.open(url) }
+    }
+
     /// Breathy.app'i Finder'da seçili göster (izin listesine sürüklemek için).
     static func revealApp() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])

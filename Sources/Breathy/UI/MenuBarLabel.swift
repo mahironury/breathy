@@ -8,8 +8,9 @@ struct MenuBarLabel: View {
     var body: some View {
         if model.isPrimaryInstance {
             let free = model.disk.map { ByteFormat.string($0.available) }
-            Image(nsImage: MenuBarIcon.image(freeText: free))
-                .accessibilityLabel(free.map { "Breathy, \($0) boş" } ?? "Breathy")
+            let alert = model.hasSecurityAlert
+            Image(nsImage: MenuBarIcon.image(freeText: free, securityAlert: alert))
+                .accessibilityLabel((free.map { "Breathy, \($0) boş" } ?? "Breathy") + (alert ? ", güvenlik uyarısı" : ""))
         } else {
             // Başka bir Breathy'nin kapanması bekleniyor (en çok 3 sn): yer kaplamayan boş simge.
             Image(nsImage: NSImage(size: NSSize(width: 1, height: 1)))
@@ -25,18 +26,24 @@ struct MenuBarLabel: View {
 enum MenuBarIcon {
     private static var cache: (key: String, image: NSImage)?
 
-    static func image(freeText: String?) -> NSImage {
-        let key = freeText ?? ""
+    static func image(freeText: String?, securityAlert: Bool = false) -> NSImage {
+        let key = (freeText ?? "") + (securityAlert ? "!" : "")
         if let cache, cache.key == key { return cache.image }
-        let image = render(freeText)
+        let image = render(freeText, securityAlert: securityAlert)
         cache = (key, image)
         return image
     }
 
-    static func render(_ freeText: String?) -> NSImage {
+    /// Ciddi bir güvenlik bulgusu varsa rüzgârın yanına kalkan işareti eklenir (şablon resimde renk
+    /// kullanılamadığı için şekille).
+    static func render(_ freeText: String?, securityAlert: Bool = false) -> NSImage {
         let content = HStack(spacing: 4) {
             Image(systemName: "wind")
                 .font(.system(size: 14, weight: .semibold))
+            if securityAlert {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 13, weight: .semibold))
+            }
             if let freeText {
                 Text(freeText)
                     .font(.system(size: 13, weight: .medium))

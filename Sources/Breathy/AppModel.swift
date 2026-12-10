@@ -15,8 +15,8 @@ struct Celebration: Equatable, Identifiable, Sendable {
     let detail: String?
 }
 
-/// Uygulamanın tek durum kaynağı. Arka planda hiçbir şey taramaz;
-/// sadece dakikada bir disk boş alanını ve takas boyutunu okur (iki sistem çağrısı).
+/// Uygulamanın tek durum kaynağı. Diski arka planda taramaz; dakikada bir disk boş alanını ve takas
+/// boyutunu okur (iki sistem çağrısı). Güvenlik denetimini günde bir kez arka planda çalıştırır.
 @MainActor
 @Observable
 final class AppModel {
@@ -55,6 +55,11 @@ final class AppModel {
     /// Sadece görünümler okur. Sahne seviyesinde (App.body) değişken durum kullanılmaz: 0.2.2'de
     /// MenuBarExtra'nın isInserted'ını buna bağlamak, panel açılınca sonsuz sahne güncellemesine yol açtı.
     var isPrimaryInstance = true
+    /// Son güvenlik denetiminin sonucu (günde bir kez yenilenir).
+    private(set) var security: SecurityReport?
+    private(set) var isCheckingSecurity = false
+    /// Güvenlik bulgularından "Yok say" denenler (kimlikleri).
+    private(set) var securityIgnored = SecurityStore.ignored()
     /// GitHub'da daha yeni bir sürüm varsa dolu.
     private(set) var update: ReleaseInfo?
     private(set) var isUpdating = false
@@ -83,12 +88,16 @@ final class AppModel {
             ignored.apply(to: &stored)
             lastScan = stored
         }
+        if loadStoredScan { security = SecurityStore.load() }
         resetSelection()
         refreshDisk()
         refreshTrash(force: true)
 
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshDisk() }
+            Task { @MainActor in
+                self?.refreshDisk()
+                self?.checkSecurityIfDue()
+            }
         }
         timer.tolerance = 30  // sistem uyanmaları birleştirebilsin
         RunLoop.main.add(timer, forMode: .common)
@@ -110,8 +119,15 @@ final class AppModel {
         loginItem = LoginItem.state
         let notifier = LowSpaceNotifier()
         notifier.onOpen = { [weak self] in self?.openDetails() }
+        notifier.onSecurityOpen = { [weak self] in self?.showSecurity() }
         lowSpace = notifier
         if let disk { notifier.check(disk) }
+        securityChecksEnabled = true
+        // İlk güvenlik denetimi açılıştan yarım dakika sonra (açılışı yavaşlatmasın); sonra günde bir.
+        Task {
+            try? await Task.sleep(for: .seconds(30))
+            checkSecurityIfDue()
+        }
 
         // Güncellemeden sonraki ilk açılış: haber ver.
         let defaults = UserDefaults.standard
@@ -470,6 +486,67 @@ final class AppModel {
         }
     }
 
+    // MARK: - Güvenlik denetimi
+
+    /// Testlerde ve önizlemede arka plan denetimi çalışmaz; yalnızca gerçek uygulamada açılır.
+    @ObservationIgnored private var securityChecksEnabled = false
+
+    /// "Yok say" denmemiş bulgular, ağırdan hafife.
+    var securityFindings: [SecurityFinding] { security?.visible(ignoring: securityIgnored) ?? [] }
+    var securityCriticalCount: Int { security?.count(.critical, ignoring: securityIgnored) ?? 0 }
+    var securityWarningCount: Int { security?.count(.warning, ignoring: securityIgnored) ?? 0 }
+    /// Menü çubuğundaki işaret: yok sayılmamış ciddi bulgu var.
+    var hasSecurityAlert: Bool { securityCriticalCount > 0 }
+
+    func checkSecurityIfDue() {
+        guard securityChecksEnabled, !isCheckingSecurity, SecurityStore.isDue(security) else { return }
+        runSecurityCheck()
+    }
+
+    func runSecurityCheck() {
+        guard !isCheckingSecurity else { return }
+        isCheckingSecurity = true
+        Task {
+            let report = await Task.detached(priority: .utility) { SecurityScanner().run() }.value
+            isCheckingSecurity = false
+            security = report
+            guard persistsResults else { return }
+            SecurityStore.save(report)
+            notifyNewCriticalFindings(report)
+        }
+    }
+
+    /// Yeni ciddi bulgular için tek bildirim. Aynı bulgu için her gün yeniden bildirim gelmez;
+    /// bulgu kaybolup yeniden görünürse yine bildirilir.
+    private func notifyNewCriticalFindings(_ report: SecurityReport) {
+        let critical = report.findings.filter { $0.severity == .critical && !securityIgnored.contains($0.id) }
+        let notified = SecurityStore.notified()
+        let fresh = critical.filter { !notified.contains($0.id) }
+        SecurityStore.setNotified(notified.intersection(critical.map(\.id)).union(fresh.map(\.id)))
+        guard let first = fresh.first else { return }
+        lowSpace?.notifySecurity(count: fresh.count, firstTitle: first.title)
+    }
+
+    func showSecurity() {
+        SecurityWindowController.shared.show(model: self)
+    }
+
+    func ignoreSecurity(_ finding: SecurityFinding) {
+        securityIgnored.insert(finding.id)
+        SecurityStore.setIgnored(securityIgnored)
+    }
+
+    func unignoreSecurity(_ id: String) {
+        securityIgnored.remove(id)
+        SecurityStore.setIgnored(securityIgnored)
+    }
+
+    /// Geliştirme önizlemesi ve testler: hazır bir raporu göstermek için.
+    func showSecurityForPreview(_ report: SecurityReport) {
+        persistsResults = false
+        security = report
+    }
+
     // MARK: - Bir daha önerme
 
     func ignore(_ finding: Finding) {
@@ -631,9 +708,19 @@ extension AppModel {
 
     /// Yönetici izni gerekenleri (ör. /Applications'taki uygulamalar) Finder üzerinden Çöp'e taşır;
     /// macOS şifre sorar, kullanıcı onaylarsa taşınır.
+    /// macOS'un şifre penceresinde Breathy'nin adı yazmaz ("Finder değişiklik yapmak istiyor"); bu yüzden
+    /// önce Breathy kendi adıyla ne isteneceğini ve açılacak pencerede ne yazacağını söyler. Böylece kullanıcı
+    /// beklemediği bir şifre penceresini (zararlı yazılımların sahte pencereleri gibi) ayırt edebilir.
     private func trashWithAuthorization(_ report: CleanReport) async -> CleanReport {
         var report = report
         let urls = report.needsAuthorization.map { URL(fileURLWithPath: $0) }
+        guard Self.confirmAuthorization(for: urls) else {
+            for path in report.needsAuthorization {
+                report.failed.append(CleanIssue(path: path, reason: "Yönetici izni istenmedi (vazgeçildi)"))
+            }
+            report.needsAuthorization = []
+            return report
+        }
         let moved: Set<String> = await withCheckedContinuation { continuation in
             NSWorkspace.shared.recycle(urls) { @Sendable result, _ in  // herhangi bir kuyrukta çağrılabilir
                 continuation.resume(returning: Set(result.keys.map(\.path)))
@@ -650,6 +737,27 @@ extension AppModel {
         }
         report.needsAuthorization = []
         return report
+    }
+
+    /// Şifre penceresinden önce Breathy'nin kendi uyarısı. Testlerde ve önizlemede sorulmaz.
+    private static func confirmAuthorization(for urls: [URL]) -> Bool {
+        guard Bundle.main.bundleIdentifier != nil, NSApp != nil else { return true }
+        let names = urls.prefix(3).map(\.lastPathComponent).joined(separator: ", ")
+            + (urls.count > 3 ? " ve \(urls.count - 3) öğe daha" : "")
+        let alert = NSAlert()
+        alert.messageText = "Breathy: yönetici izni gerekecek"
+        alert.informativeText = """
+        \(names) yönetici izni olmadan Çöp'e taşınamıyor.
+
+        "Devam et"e basınca macOS'un kendi şifre penceresi açılacak. O pencerede "Finder değişiklik yapmak istiyor" yazar; Breathy'nin adı yazmaz, çünkü taşıma işini Finder yapar. Şifreni yalnızca bu düğmeye bastıktan hemen sonra çıkan o pencereye gir.
+
+        Breathy bunun dışında hiçbir zaman şifre, kurtarma kodu ya da gizli bir bilgi istemez.
+        """
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Devam et")
+        alert.addButton(withTitle: "Vazgeç")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// Temizlenenleri sonuçtan çıkarır; tek kopyası kalan çift grupları da listeden düşer.

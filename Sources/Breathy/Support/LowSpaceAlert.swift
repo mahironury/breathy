@@ -37,6 +37,9 @@ final class LowSpaceNotifier: NSObject, UNUserNotificationCenterDelegate {
     private var alert: LowSpaceAlert
     /// Bildirime tıklanınca.
     var onOpen: (() -> Void)?
+    /// Güvenlik bildirimine tıklanınca.
+    var onSecurityOpen: (() -> Void)?
+    private static let securityRequestID = "breathy.security"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -72,6 +75,15 @@ final class LowSpaceNotifier: NSObject, UNUserNotificationCenterDelegate {
         center.add(UNNotificationRequest(identifier: "breathy.updated", content: content, trigger: nil))
     }
 
+    /// Güvenlik denetiminde yeni ciddi bulgu.
+    func notifySecurity(count: Int, firstTitle: String) {
+        let content = UNMutableNotificationContent()
+        content.title = count == 1 ? "Güvenlik: ciddi bir bulgu" : "Güvenlik: \(count) ciddi bulgu"
+        content.body = firstTitle + ". Ayrıntılar ve ne yapman gerektiği için tıkla."
+        content.sound = .default
+        center.add(UNNotificationRequest(identifier: Self.securityRequestID, content: content, trigger: nil))
+    }
+
     // Breathy menü çubuğu uygulaması olduğu için hep "ön planda" sayılır; bildirimi yine de göster.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
@@ -80,10 +92,15 @@ final class LowSpaceNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        await opened()
+        let identifier = response.notification.request.identifier
+        await opened(identifier)
     }
 
-    private func opened() {
-        onOpen?()
+    private func opened(_ identifier: String) {
+        if identifier == Self.securityRequestID {
+            onSecurityOpen?()
+        } else {
+            onOpen?()
+        }
     }
 }

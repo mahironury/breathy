@@ -47,9 +47,13 @@ enum CriticalContent {
     }
 
     /// Görüntüdeki yazılar (Vision, cihaz üzerinde).
+    /// "Hızlı" düzey kullanılır: macOS 27'de "doğru" düzey bazı süreçlerde ~27 sn bekleyip hata veriyor
+    /// (e5rt) ve taramanın içerik okuma süresinin tamamını tüketiyordu; o zaman hiçbir görüntü
+    /// denetlenemiyordu. Hızlı düzey ekran görüntüsündeki yazıyı doğru okuyor ve görüntü başına saniyenin
+    /// altında sürüyor, böylece aynı sürede daha çok dosya denetleniyor.
     static func recognizeText(_ url: URL) -> String? {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = .fast
         request.usesLanguageCorrection = false
         let handler = VNImageRequestHandler(url: url, options: [:])
         do { try handler.perform([request]) } catch { return nil }
@@ -66,7 +70,7 @@ enum CriticalContent {
             return .recoveryCodes
         }
         if matches(text, #"\b[xyzt]prv[1-9A-HJ-NP-Za-km-z]{100,}"#, ignoreCase: false) { return .secretKey }
-        // Kesin adresler: Bitcoin (bc1…), Ethereum (0x + 40 hane), işlem kimliği (0x + 64 hane), xpub/zpub.
+        // Kesin biçimler: bc1… adresleri, 0x + 40 hane, 0x + 64 hane işlem kimliği, xpub/zpub anahtarları.
         let strong: [(pattern: String, ignoreCase: Bool)] = [
             (#"\bbc1[02-9ac-hj-np-z]{25,87}\b"#, true),
             (#"\b0x[0-9a-f]{40}\b"#, true),
@@ -78,7 +82,7 @@ enum CriticalContent {
         let keywordCount = Set(words.compactMap { token in
             CriticalData.cryptoWords.first { word in word.count <= 4 ? token == word : token.hasPrefix(word) }
         }).count
-        // Eski Bitcoin ve TRON adresleri başka kimliklere benzeyebilir: yanında bir kripto sözcüğü de olmalı.
+        // Eski adres biçimleri başka kimliklere benzeyebilir: yanında ilgili bir sözcük de olmalı.
         let weak = [#"\b[13][1-9A-HJ-NP-Za-km-z]{25,34}\b"#, #"\bT[1-9A-HJ-NP-Za-km-z]{33}\b"#]
         if keywordCount >= 1, weak.contains(where: { matches(text, $0, ignoreCase: false) }) { return .cryptoContent }
         return keywordCount >= 2 ? .cryptoContent : nil

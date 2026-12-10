@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Security
 
 /// GitHub'daki son sürüm.
@@ -7,11 +8,19 @@ struct ReleaseInfo: Sendable, Equatable {
     let notes: String
     let pageURL: URL
     let zipURL: URL
+    /// GitHub'ın paket için kaydettiği SHA-256 özeti (onaltılık). İndirilen dosya bununla karşılaştırılır.
+    var sha256: String? = nil
 }
 
 enum UpdateError: LocalizedError, Equatable {
     case notConfigured
     case noPackage
+    /// Taslak ya da ön sürüm: kurulmaz.
+    case notFinal
+    /// Paket bu deponun GitHub sürüm sayfasından gelmiyor.
+    case untrustedSource
+    /// İndirilen paketin özeti GitHub'daki kayıtla tutmuyor (yolda değiştirilmiş ya da bozuk).
+    case checksumMismatch
     case unzipFailed
     case appNotFound
     /// İndirilen uygulama bu kopyayla aynı sertifikayla imzalı değil.
@@ -25,6 +34,9 @@ enum UpdateError: LocalizedError, Equatable {
         switch self {
         case .notConfigured: "Güncelleme kaynağı ayarlı değil"
         case .noPackage: "Sürümde indirilecek paket yok"
+        case .notFinal: "Bu sürüm henüz son hâlinde yayınlanmamış"
+        case .untrustedSource: "Paket beklenmeyen bir adresten geliyor; kurulmadı"
+        case .checksumMismatch: "İndirilen paketin özeti GitHub'daki kayıtla tutmuyor; kurulmadı"
         case .unzipFailed: "Paket açılamadı"
         case .appNotFound: "Pakette Breathy.app bulunamadı"
         case .signatureMismatch: "İndirilen uygulamanın imzası tutmuyor; kurulmadı"
@@ -36,8 +48,10 @@ enum UpdateError: LocalizedError, Equatable {
 }
 
 /// Hafif güncelleyici: günde bir kez GitHub'daki son sürüme bakar. Kullanıcı "Güncelle"ye basınca
-/// paketi indirir, imzasını bu kopyanınkiyle karşılaştırır, uygulamayı yerinde değiştirir.
-/// İmza aynı olduğu için Tam Disk Erişimi izni korunur. Ağ isteği sadece api.github.com ve indirme.
+/// paketi indirir ve üç kez denetler: adres bu deponun sürüm sayfası mı, dosyanın SHA-256 özeti
+/// GitHub'daki kayıtla aynı mı, içindeki uygulama bu kopyayla aynı sertifikayla imzalı mı.
+/// Biri bile tutmazsa kurulmaz. İmza aynı olduğu için Tam Disk Erişimi izni korunur.
+/// Ağ isteği sadece api.github.com ve indirme.
 enum Updater {
     /// Info.plist → BreathyUpdateRepo, örn. "kullanici/breathy". Boşsa güncelleme denetimi kapalı.
     static var repo: String? {
@@ -72,6 +86,8 @@ enum Updater {
         struct Asset: Decodable {
             let name: String
             let browser_download_url: URL
+            /// "sha256:…" (GitHub her yüklenen dosya için kaydeder).
+            let digest: String?
         }
         let tag_name: String
         let html_url: URL
@@ -81,14 +97,29 @@ enum Updater {
         let assets: [Asset]
     }
 
-    static func parseRelease(_ data: Data) throws -> ReleaseInfo {
+    /// `repo` verilirse paketin o deponun GitHub sürüm adresinden geldiği de denetlenir.
+    static func parseRelease(_ data: Data, repo: String? = nil) throws -> ReleaseInfo {
         let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+        guard release.draft != true, release.prerelease != true else { throw UpdateError.notFinal }
         guard let zip = release.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") }) else {
             throw UpdateError.noPackage
         }
+        if let repo {
+            let url = zip.browser_download_url
+            guard url.scheme == "https", url.host?.lowercased() == "github.com",
+                  url.path.lowercased().hasPrefix("/\(repo.lowercased())/releases/download/") else {
+                throw UpdateError.untrustedSource
+            }
+        }
         let version = release.tag_name.hasPrefix("v") ? String(release.tag_name.dropFirst()) : release.tag_name
+        let sha256 = zip.digest.flatMap { $0.hasPrefix("sha256:") ? String($0.dropFirst(7)).lowercased() : nil }
         return ReleaseInfo(version: version, notes: release.body ?? "", pageURL: release.html_url,
-                           zipURL: zip.browser_download_url)
+                           zipURL: zip.browser_download_url, sha256: sha256)
+    }
+
+    static func sha256(of file: URL) throws -> String {
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     static func latestRelease() async throws -> ReleaseInfo {
@@ -100,7 +131,7 @@ enum Updater {
         request.setValue("Breathy/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return try parseRelease(data)
+        return try parseRelease(data, repo: repo)
     }
 
     // MARK: - Kurulum
@@ -117,6 +148,9 @@ enum Updater {
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         let zip = work.appending(path: "update.zip")
         try fm.moveItem(at: downloaded, to: zip)
+        if let expected = release.sha256 {
+            guard try sha256(of: zip) == expected else { throw UpdateError.checksumMismatch }
+        }
 
         let newApp = try prepare(zip: zip, in: work, requireNewerThan: currentVersion)
         do {

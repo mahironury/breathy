@@ -87,6 +87,8 @@ struct MenuPanel: View {
 
             ScanSection(model: model)
 
+            SecuritySection(model: model)
+
             ICloudCard(
                 status: model.iCloud,
                 summary: model.lastScan?.iCloud,

@@ -61,6 +61,8 @@ final class StatusItemMenu: NSObject {
             menu.addItem(item("Detaylar ve temizlik…", #selector(openDetails)))
         }
         menu.addItem(item("Temizlik geçmişi", #selector(openHistory)))
+        let critical = model.securityCriticalCount
+        menu.addItem(item(critical > 0 ? "Güvenlik: \(critical) ciddi bulgu…" : "Güvenlik denetimi…", #selector(openSecurity)))
         menu.addItem(.separator())
         if let update = model.update {
             let install = item("Güncelle: v\(update.version)", #selector(installUpdate))
@@ -92,6 +94,7 @@ final class StatusItemMenu: NSObject {
 
     @objc private func openDetails() { model.openDetails(nil) }
     @objc private func openHistory() { model.showHistory() }
+    @objc private func openSecurity() { model.showSecurity() }
     @objc private func installUpdate() { model.installUpdate() }
 
     @objc private func checkForUpdates() {

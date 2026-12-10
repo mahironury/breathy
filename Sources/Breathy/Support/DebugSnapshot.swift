@@ -109,6 +109,15 @@ enum DebugSnapshot {
             await capture(SystemDataView(model: model), size: nil, to: out.appending(path: "gercek-sistem-verileri.png"))
             await capture(HistoryView(model: model), size: NSSize(width: 620, height: 420),
                           to: out.appending(path: "gercek-gecmis.png"))
+            // Güvenlik: verilen rapor (--security <json>) ya da ciddi bulgulu örnek.
+            model.showSecurityForPreview(securityReport(args))
+            await capture(MenuPanel(model: model), size: nil, to: out.appending(path: "gercek-panel-guvenlik.png"))
+            await capture(SecurityView(model: model), size: NSSize(width: 700, height: 640),
+                          to: out.appending(path: "gercek-guvenlik.png"))
+            await capture(SecurityView(model: model), size: NSSize(width: 700, height: 640),
+                          to: out.appending(path: "gercek-guvenlik-koyu.png"), dark: true)
+            await capture(MenuBarLabel(model: model).padding(.horizontal, 10).padding(.vertical, 4),
+                          size: nil, to: out.appending(path: "menu-cubugu-guvenlik.png"))
             model.detailsCategory = .docker
             await capture(DetailsView(model: model), size: NSSize(width: 900, height: 600),
                           to: out.appending(path: "gercek-detaylar-docker.png"), settle: .milliseconds(2500))
@@ -118,6 +127,32 @@ enum DebugSnapshot {
                           to: out.appending(path: "gercek-detaylar-cift-dar.png"))
             NSApp.terminate(nil)
         }
+    }
+
+    private static func securityReport(_ args: [String]) -> SecurityReport {
+        if let i = args.firstIndex(of: "--security"), i + 1 < args.count,
+           let data = try? Data(contentsOf: URL(fileURLWithPath: args[i + 1])) {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            if let report = try? decoder.decode(SecurityReport.self, from: data) { return report }
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return SecurityReport(date: Date(), findings: [
+            SecurityFinding(id: "demo-finder", area: .startup, severity: .critical, title: "Gizli yerde şüpheli bir uygulama",
+                            detail: "Finder adında, macOS'un kendi uygulaması gibi görünen ama Apple imzalı olmayan bir uygulama.\nKonum: ~/Library/Caches/com.apple.finder/Finder.app\nKimlik: apple.finder.system",
+                            advice: "Zararlı yazılımlar kendilerini Finder gibi sistem uygulamalarının adıyla önbellek ya da gizli klasörlere saklar.",
+                            path: home + "/Library/Caches", action: .revealInFinder),
+            SecurityFinding(id: "demo-cmd", area: .commands, severity: .critical, title: "Terminal'de tehlikeli bir komut çalıştırılmış",
+                            detail: "Gizlenmiş (base64) bir komut çözülüp çalıştırılıyor ve internetten bir program indiriyor.\nAdresler: payload[.]example[.]test",
+                            advice: "Hiçbir gerçek site Terminal'e komut yapıştırmanı istemez.", path: home + "/.zsh_history", action: .revealInFinder),
+            SecurityFinding(id: "demo-ssh", area: .remote, severity: .warning, title: "Uzaktan Oturum Açma (SSH) açık",
+                            detail: "Bu Mac'e ağ üzerinden komut satırından girilebilir.", advice: "Kullanmıyorsan kapat.",
+                            action: .openSharingSettings),
+        ], checks: [
+            SecurityCheckSummary(area: .commands, name: "Terminal geçmişi", passed: false, note: "3 geçmiş dosyası tarandı"),
+            SecurityCheckSummary(area: .protections, name: "Gatekeeper", passed: true),
+            SecurityCheckSummary(area: .startup, name: "Oturum açma öğeleri", passed: nil, note: "Yönetici izni olmadan okunamıyor"),
+        ], duration: 14)
     }
 
     private static func capture(_ view: some View, size: NSSize?, to url: URL,

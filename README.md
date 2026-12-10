@@ -30,7 +30,8 @@ Breathy bunların hepsine bakar ve sana anlaşılır bir liste sunar: neyin ne k
 - **Temizlik geçmişi:** Neyin ne zaman silindiğini, ne kadar yer açıldığını ve neyin Çöp'e gittiğini kaydeder.
 - **iCloud'u anlar:** iCloud'unu neyin doldurduğunu ve ekran görüntülerinin nereye kaydedildiğini gösterir.
 - **Zamanında haber verir:** Boş yer 10 GB'ın altına inince bir kez uyarır.
-- **Kendini günceller:** Yeni sürüm çıkınca panelde **Güncelle** düğmesi belirir.
+- **Güvenlik denetimi:** Günde bir kez Mac'i zararlı yazılım izleri için denetler: Terminal'e yapıştırılmış tehlikeli komutlar, açılışta çalışan şüpheli programlar, sistem uygulaması taklidi yapan ya da imzası bozulmuş uygulamalar, açık uzaktan erişim ve riskli tarayıcı eklentileri. Ciddi bir şey bulursa haber verir ve ne yapman gerektiğini anlatır; hiçbir şeyi kendisi silmez.
+- **Kendini günceller:** Yeni sürüm çıkınca panelde **Güncelle** düğmesi belirir. Breathy indirdiği paketi kurmadan önce nereden geldiğini, dosya özetini ve imzasını denetler; biri tutmazsa kurmaz.
 
 ## Senin kullanımına göre tarar
 
@@ -69,7 +70,8 @@ Breathy bunların hepsine bakar ve sana anlaşılır bir liste sunar: neyin ne k
 - **Önemli yerlere dokunmaz:** Fotoğraflar arşivi, Mail, Mesajlar, iCloud Drive, şifreler ve uygulamaların sohbet geçmişleri korunur.
 - **Açık uygulamalara saygı duyar:** Çalışan bir uygulamanın verisi silinmez. Önce kapatman istenir.
 - **Her kopyadan biri kalır:** Aynı dosyanın kopyalarından en az biri her zaman korunur.
-- **Bilgisayarı yavaşlatmaz:** Arka planda tarama yapmaz, sadece sen istediğinde çalışır. Boştayken neredeyse hiç kaynak kullanmaz.
+- **Bilgisayarı yavaşlatmaz:** Diski arka planda taramaz, sadece sen istediğinde tarar. Arka planda yalnızca günde bir kez kısa bir güvenlik denetimi yapar. Boştayken neredeyse hiç kaynak kullanmaz.
+- **Şifre istemeden önce söyler:** Yönetici izni gerektiğinde Breathy önce kendi adıyla neyin isteneceğini ve açılacak pencerede ne yazacağını söyler. Bunun dışında hiçbir zaman şifre, kurtarma kodu ya da gizli bir bilgi istemez.
 - **Verin sende kalır:** Breathy internete sadece yeni sürüm var mı diye bakmak için bağlanır.
 
 ## Gereken

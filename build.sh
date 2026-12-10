@@ -30,14 +30,17 @@ done
 
 if [[ $UNIVERSAL -eq 1 ]]; then
   echo "▸ Derleniyor (release, Apple Silicon + Intel)…"
-  swift build -c release --arch arm64 ${FLAGS[@]+"${FLAGS[@]}"}
-  swift build -c release --arch x86_64 ${FLAGS[@]+"${FLAGS[@]}"}
-  BIN="build/${APP_NAME}-universal"
   mkdir -p build
-  lipo -create \
-    "$(swift build -c release --arch arm64 --show-bin-path)/${APP_NAME}" \
-    "$(swift build -c release --arch x86_64 --show-bin-path)/${APP_NAME}" \
-    -output "$BIN"
+  # Yeni SwiftPM iki mimariyi aynı klasöre derleyebiliyor: ilk derlemenin çıktısı ikincisinden önce kopyalanır.
+  swift build -c release --arch arm64 ${FLAGS[@]+"${FLAGS[@]}"}
+  cp "$(swift build -c release --arch arm64 --show-bin-path)/${APP_NAME}" "build/${APP_NAME}-arm64"
+  swift build -c release --arch x86_64 ${FLAGS[@]+"${FLAGS[@]}"}
+  cp "$(swift build -c release --arch x86_64 --show-bin-path)/${APP_NAME}" "build/${APP_NAME}-x86_64"
+  for arch in arm64 x86_64; do
+    [[ "$(lipo -archs "build/${APP_NAME}-${arch}")" == "$arch" ]] || { echo "✗ ${arch} derlemesi beklenen mimaride değil" >&2; exit 1; }
+  done
+  BIN="build/${APP_NAME}-universal"
+  lipo -create "build/${APP_NAME}-arm64" "build/${APP_NAME}-x86_64" -output "$BIN"
 else
   echo "▸ Derleniyor (release)…"
   swift build -c release --arch arm64 ${FLAGS[@]+"${FLAGS[@]}"}
