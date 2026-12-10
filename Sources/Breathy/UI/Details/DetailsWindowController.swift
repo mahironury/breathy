@@ -21,7 +21,6 @@ final class DetailsWindowController {
             window.setFrameAutosaveName("BreathyDetails")
             self.window = window
         }
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        AppWindows.present(window)
     }
 }

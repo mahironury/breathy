@@ -95,7 +95,6 @@ final class SystemDataWindowController {
             window.center()
             self.window = window
         }
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        AppWindows.present(window)
     }
 }

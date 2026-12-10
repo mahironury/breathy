@@ -2,6 +2,7 @@ import Foundation
 
 /// Bu Mac'te hangi iCloud servisleri açık? (~/Library/Preferences/MobileMeAccounts.plist)
 /// Sadece servis adları ve açık/kapalı bilgisi okunur; hesap bilgileri okunmaz.
+/// macOS 27'de bu dosya boş kalıyor; o zaman iCloud'un diskteki izlerine bakılır (bkz. `fromFileSystem`).
 struct ICloudStatus: Codable, Sendable, Equatable {
     var signedIn: Bool
     /// iCloud Drive
@@ -12,9 +13,27 @@ struct ICloudStatus: Codable, Sendable, Equatable {
     /// Bu Mac iCloud kotasına dosya gönderiyor mu?
     var macUploadsFiles: Bool { driveEnabled || desktopDocumentsEnabled }
 
-    static func read() -> ICloudStatus {
+    static func read(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ICloudStatus {
         let accounts = CFPreferencesCopyAppValue("Accounts" as CFString, "MobileMeAccounts" as CFString)
-        return parse(accounts as? [[String: Any]])
+            as? [[String: Any]]
+        if let accounts, !accounts.isEmpty { return parse(accounts) }
+        return fromFileSystem(home: home)
+    }
+
+    /// MobileMeAccounts boşsa (macOS 27): oturum açıkken macOS hesap numarası adında bir kayıt tutar
+    /// (~/Library/Application Support/iCloud/Accounts/<numara>); iCloud Drive açıkken eşitlenen klasör
+    /// (~/Library/Mobile Documents/com~apple~CloudDocs) vardır; Masaüstü ve Belgeler eşitlemesi açıkken
+    /// o klasörün içinde Desktop ve Documents bulunur. Hesap bilgisi okunmaz, sadece adların varlığına bakılır.
+    static func fromFileSystem(home: URL) -> ICloudStatus {
+        let fm = FileManager.default
+        let accounts = home.appending(path: "Library/Application Support/iCloud/Accounts")
+        let signedIn = ((try? fm.contentsOfDirectory(atPath: accounts.path)) ?? [])
+            .contains { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+        let cloudDocs = home.appending(path: "Library/Mobile Documents/com~apple~CloudDocs")
+        let drive = signedIn && fm.fileExists(atPath: cloudDocs.path)
+        let desktop = drive && fm.fileExists(atPath: cloudDocs.appending(path: "Desktop").path)
+            && fm.fileExists(atPath: cloudDocs.appending(path: "Documents").path)
+        return ICloudStatus(signedIn: signedIn, driveEnabled: drive, desktopDocumentsEnabled: desktop)
     }
 
     static func parse(_ accounts: [[String: Any]]?) -> ICloudStatus {
