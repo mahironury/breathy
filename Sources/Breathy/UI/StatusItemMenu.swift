@@ -42,15 +42,26 @@ final class StatusItemMenu: NSObject {
 
     /// Menü çubuğundaki kendi düğmemiz (MenuBarExtra'nın durum çubuğu penceresindeki NSStatusBarButton).
     static func statusButton() -> NSButton? {
+        statusButtons().first
+    }
+
+    /// Bütün aday düğmeler, en olası önce. macOS 27 bir uygulama için birden çok durum çubuğu penceresi
+    /// tutabiliyor (ekran ve masaüstü başına kopyalar); görünür olan, ana ekrandaki pencere öne alınır.
+    static func statusButtons() -> [NSButton] {
         func find(_ view: NSView) -> NSButton? {
             if let button = view as? NSButton, String(describing: type(of: button)).contains("StatusBar") { return button }
             for sub in view.subviews { if let found = find(sub) { return found } }
             return nil
         }
-        for window in NSApp.windows where isStatusItemWindow(window) {
-            if let content = window.contentView, let button = find(content) { return button }
+        let windows = NSApp.windows.filter(isStatusItemWindow)
+        func score(_ window: NSWindow) -> Int {
+            (window.occlusionState.contains(.visible) ? 4 : 0)
+                + (window.screen == NSScreen.main ? 2 : 0)
+                + (window.frame.width > 0 && window.isVisible ? 1 : 0)
         }
-        return nil
+        return windows.sorted { score($0) > score($1) }.compactMap { window in
+            window.contentView.flatMap(find)
+        }
     }
 
     private func makeMenu() -> NSMenu {

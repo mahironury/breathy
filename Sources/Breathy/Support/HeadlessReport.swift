@@ -3,6 +3,7 @@
 // bu modlarla başlatıp korunan klasörlerin dökümünü alabilirdi.
 #if BREATHY_DEV_TOOLS
 import AppKit
+import SwiftUI
 
 /// "Sadece raporla" modu (geliştirme ve doğrulama için). Hiçbir şey silmez.
 ///   open -n -W Breathy.app --args --report <çıktı.json>
@@ -138,30 +139,78 @@ enum UISmokeTest {
         return titles
     }
 
+    /// Simgeye gerçek bir sol tık olayı gönderir (fare bas + bırak); gönderilemezse performClick.
+    static func postClick(_ button: NSButton) {
+        guard let window = button.window else { button.performClick(nil); return }
+        let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        var posted = false
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let event = NSEvent.mouseEvent(
+                with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                NSApp.postEvent(event, atStart: false)
+                posted = true
+            }
+        }
+        if !posted { button.performClick(nil) }
+    }
+
     static func schedule(model: AppModel, out: URL) {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
-            let button = StatusItemMenu.statusButton()
+            var button = StatusItemMenu.statusButton()
+            let candidates = StatusItemMenu.statusButtons()
             @MainActor func panelWindow() -> NSWindow? {
                 NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("MenuBarExtra") }
             }
-            /// Paneli aç ya da kapat ve gerçekten açılıp kapandığını bekle (gerekirse bir kez daha tıkla).
+            /// Paneli aç ya da kapat ve gerçekten açılıp kapandığını bekle. Açılmazsa sıradaki aday düğme
+            /// denenir (macOS 27'de birden çok durum çubuğu penceresi olabiliyor); açan düğme hatırlanır.
             @MainActor func setPanel(open: Bool) async {
-                for _ in 0..<3 {
+                let order = ([button].compactMap { $0 } + candidates.filter { $0 !== button })
+                // Her aday önce performClick, açılmazsa gerçek fare olayıyla denenir (macOS sürümüne göre biri işliyor).
+                for (index, candidate) in (order + order).enumerated() {
                     if (panelWindow() != nil) == open { return }
                     NSApp.activate()
-                    button?.performClick(nil)
+                    if index < order.count { candidate.performClick(nil) } else { postClick(candidate) }
                     for _ in 0..<20 where (panelWindow() != nil) != open {
                         try? await Task.sleep(for: .milliseconds(100))
                     }
+                    if (panelWindow() != nil) == open { button = candidate; return }
                 }
             }
 
+            // 0. Isınma: macOS 27'de arka planda açılan uygulama kendini öne getiremiyor ve panel açılmıyor;
+            //    simgeye gönderilen sağ tık menüsü uygulamayı öne getiriyor.
+            _ = await rightClickMenuTitles()
+
+            // Menü çubuğu paneli programla açılamazsa (macOS 27.2'de hiçbir yolla açılmıyor) aynı panel
+            // görünümü ekranda normal bir pencerede açılır ve ölçümler orada yapılır. Rapor hangisinin
+            // kullanıldığını söyler ("panelMode").
+            var hosted: NSWindow?
+            var mode = "menubar"
+            @MainActor func showPanel() async {
+                await setPanel(open: true)
+                guard panelWindow() == nil else { return }
+                mode = "hosted"
+                let window = NSWindow(contentViewController: NSHostingController(rootView: MenuPanel(model: model)))
+                window.styleMask = [.borderless]
+                window.isReleasedWhenClosed = false
+                if let screen = NSScreen.main?.visibleFrame {
+                    window.setFrameTopLeftPoint(NSPoint(x: screen.maxX - 340, y: screen.maxY))
+                }
+                window.orderFrontRegardless()
+                hosted = window
+            }
+            @MainActor func hidePanel() async {
+                if let window = hosted { window.orderOut(nil); hosted = nil } else { await setPanel(open: false) }
+            }
+            @MainActor func currentPanel() -> NSWindow? { panelWindow() ?? hosted.flatMap { $0.isVisible ? $0 : nil } }
+
             // 1. Küçük ekran: panel sığmalı (orta bölüm kaydırılır), boşta işlemci harcamamalı.
             MenuPanel.previewScreenHeight = smallScreenHeight
-            await setPanel(open: true)  // menü çubuğu panelini aç (kullanıcının tıklaması gibi)
+            await showPanel()  // menü çubuğu panelini aç (kullanıcının tıklaması gibi)
             try? await Task.sleep(for: .seconds(1))
-            let panelHeight = panelWindow()?.frame.height ?? -1
+            let panelHeight = currentPanel()?.frame.height ?? -1
             let cpu0 = cpuSeconds(), mem0 = residentMB(), t0 = Date()
             try? await Task.sleep(for: .seconds(5))
             let cpu = cpuSeconds() - cpu0
@@ -169,18 +218,18 @@ enum UISmokeTest {
 
             // 2. Simgeye sağ tık: menü açılmalı, içinde Çık olmalı.
             let titles = await rightClickMenuTitles()
-            await setPanel(open: false)
+            await hidePanel()
             try? await Task.sleep(for: .milliseconds(300))
 
             // 3. İçerik kısalınca pencere de küçülmeli (0.2.5 (8)'de macOS 26'da tarama başlayınca eski
             //    çerçeve kalıyordu). Panel ekran boyunda açılır, sonra tarama başlayınca içerik kısalır.
             MenuPanel.previewScreenHeight = 760
-            await setPanel(open: true)
+            await showPanel()
             try? await Task.sleep(for: .seconds(1))
-            let tallHeight = panelWindow()?.frame.height ?? -1
+            let tallHeight = currentPanel()?.frame.height ?? -1
             model.startScan()
             try? await Task.sleep(for: .milliseconds(1500))
-            let shrunkWindow = panelWindow().map { $0.contentRect(forFrameRect: $0.frame).height } ?? -1
+            let shrunkWindow = currentPanel().map { $0.contentRect(forFrameRect: $0.frame).height } ?? -1
             let shrunkTarget = PanelWindowFitter.lastTarget
             model.cancelScan()
 
@@ -198,7 +247,15 @@ enum UISmokeTest {
                 "resizeWindowHeight": Double(shrunkWindow),
                 "resizeContentHeight": Double(shrunkTarget),
             ]
-            let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            // Panel bulunamazsa nedenini görmek için: açık pencerelerin türleri (macOS sürümleri arasında değişebilir).
+            var output: [String: Any] = report
+            output["windows"] = NSApp.windows.map {
+                "\(type(of: $0)) visible=\($0.isVisible) occl=\($0.occlusionState.contains(.visible)) main=\($0.screen == NSScreen.main) frame=\(Int($0.frame.minX)),\(Int($0.frame.minY)),\(Int($0.frame.width))x\(Int($0.frame.height))"
+            }
+            output["statusButtonCandidates"] = candidates.count
+            output["panelMode"] = mode
+            await hidePanel()
+            let data = try? JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
             try? data?.write(to: out)
             NSApp.terminate(nil)
         }
