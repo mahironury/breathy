@@ -90,7 +90,7 @@ enum ScanCategory: String, Codable, Sendable, CaseIterable {
 struct Finding: Codable, Sendable, Hashable, Identifiable {
     let path: String
     let category: ScanCategory
-    let risk: Risk
+    var risk: Risk
     /// Diskte kapladığı gerçek alan.
     let bytes: Int64
     var lastUsed: Date?
@@ -103,8 +103,15 @@ struct Finding: Codable, Sendable, Hashable, Identifiable {
     var groupID: String?
     /// Doluysa kritik veri (şifre, anahtar, kurtarma kodu…) ve nedeni: Breathy silmez.
     var critical: String? = nil
+    /// Doluysa geliştirici için önemli veri (simülatör, emülatör, yapay zekâ geçmişi ya da modeli).
+    var devGuard: DevGuard? = nil
+    /// Klasör adı anlamsızsa (simülatör kimliği gibi) listede gösterilecek ad.
+    var label: String? = nil
 
     var id: String { path }
+    var displayName: String { label ?? name }
+    /// Geliştirici koruması açıkken kullanılan geliştirici verisi seçilemez.
+    var isDevLocked: Bool { (devGuard.map { !$0.unused } ?? false) && DevProtection.isOn }
     var url: URL { URL(fileURLWithPath: path) }
     var name: String { url.lastPathComponent }
     /// Toplama dahil edilir mi: önerilmiş, bilgi değil, açık bir uygulamaya ait değil, kritik değil.
@@ -114,6 +121,42 @@ struct Finding: Codable, Sendable, Hashable, Identifiable {
         critical = reason
         suggested = false
     }
+}
+
+/// Geliştirici için önemli veri. Koruma açıkken kullanılanlar seçilemez; uzun süredir kullanılmayanlar
+/// seçilebilir. Hangisi olursa olsun silmeden önce ayrı bir onay istenir.
+struct DevGuard: Codable, Sendable, Hashable {
+    enum Kind: String, Codable, Sendable {
+        case simulator, emulator, xcodeArchive, aiHistory, aiModel
+
+        var title: String {
+            switch self {
+            case .simulator: "iOS simülatörü"
+            case .emulator: "Android emülatörü"
+            case .xcodeArchive: "Xcode arşivi"
+            case .aiHistory: "Yapay zekâ geçmişi ya da hafızası"
+            case .aiModel: "Yapay zekâ modeli"
+            }
+        }
+    }
+
+    let kind: Kind
+    /// Son değişiklik `DevProtection.unusedDays` günden eski.
+    let unused: Bool
+
+    static func make(_ kind: Kind, lastUsed: Date?, now: Date) -> DevGuard {
+        let unused = lastUsed.map { now.timeIntervalSince($0) >= DevProtection.unusedDays * 86_400 } ?? false
+        return DevGuard(kind: kind, unused: unused)
+    }
+}
+
+/// "Geliştirici koruması" ayarı (varsayılan açık).
+enum DevProtection {
+    static let key = "devProtection"
+    static let unusedDays: Double = 90
+
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+    static func set(_ on: Bool) { UserDefaults.standard.set(on, forKey: key) }
 }
 
 struct CategorySummary: Sendable, Identifiable {

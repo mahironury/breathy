@@ -98,6 +98,9 @@ struct Cleaner: Sendable {
     func refusal(for finding: Finding, groups: [String: [Finding]], removing: Set<String>) -> String? {
         let fm = FileManager.default
         if finding.risk == .info { return "Sadece bilgi; Breathy bunu silmez" }
+        if finding.isDevLocked {
+            return "Geliştirici koruması açık: \(finding.devGuard?.kind.title ?? "geliştirici verisi") silinmez"
+        }
         guard (try? fm.attributesOfItem(atPath: finding.path)) != nil else { return "Zaten yok" }
         guard PathGuard.canDelete(finding.url, home: home, appDirs: appDirs) else { return "Korunan konum" }
         // Kritik veri: taramada işaretlenmiş olsun olmasın (eski sonuçlar, süreye sığmayan içerik) yeniden bakılır.

@@ -20,6 +20,8 @@ extension Scanner {
                 out.append(f)
             }
 
+            // Emülatörleri ve modelleri DeveloperData tek tek listeler; "eski kopya" diye ayrıca gösterilmez.
+            if [".android", ".ollama", ".lmstudio"].contains(key) { continue }
             for (sub, subBytes) in sizes where sub.hasPrefix(key + "/") && subBytes >= limits.appDataBytes {
                 guard let latest = ctx.latestChange[sub], daysSince(latest) >= limits.staleProjectDays else { continue }
                 let months = Int(daysSince(latest) / 30)

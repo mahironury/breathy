@@ -68,10 +68,18 @@ struct FindingList: View {
             if category == .docker {
                 DockerCard(model: model)
             }
+            if all.contains(where: { $0.devGuard != nil }) {
+                devProtectionCard
+            }
             HStack {
                 if selectable {
                     Button("Tümünü seç") { model.setSelection(true, in: category) }
                     Button("Seçimi kaldır") { model.setSelection(false, in: category) }
+                }
+                let unused = model.unusedDeveloperData(in: category)
+                if !unused.isEmpty {
+                    Button("Kullanılmayanları seç (\(unused.count))") { model.selectUnusedDeveloperData(in: category) }
+                        .help("\(Int(DevProtection.unusedDays)) gündür hiç değişmemiş simülatör, emülatör, model ve geçmişler")
                 }
                 Spacer()
                 Text("\(all.count) öğe · \(ByteFormat.string(all.reduce(0) { $0 + $1.bytes }))")
@@ -81,6 +89,30 @@ struct FindingList: View {
             }
             .controlSize(.small)
         }
+    }
+
+    /// Geliştirici koruması: açıkken kullanılan simülatör, emülatör, yapay zekâ geçmişi ve modeller seçilemez.
+    private var devProtectionCard: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "lock.shield").foregroundStyle(.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Geliştirici koruması").font(.callout.weight(.medium))
+                Text(model.devProtection
+                     ? "Kullandığın simülatör, emülatör, yapay zekâ geçmişi ve modeller seçilemez. "
+                        + "\(Int(DevProtection.unusedDays)) gündür kullanılmayanları seçebilirsin; silmeden önce ayrıca sorulur."
+                     : "Kapalı: hepsini seçebilirsin. \"Tümünü seç\" yine de bunları atlar; silmeden önce ayrıca sorulur.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: Binding(get: { model.devProtection }, set: { model.setDevProtection($0) }))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.06)))
     }
 
     private func explanation(_ items: [Finding]) -> String {
@@ -139,7 +171,9 @@ struct FindingList: View {
     private func filtered(_ items: [Finding]) -> [Finding] {
         let query = search.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return items }
-        return items.filter { $0.path.localizedCaseInsensitiveContains(query) }
+        return items.filter {
+            $0.path.localizedCaseInsensitiveContains(query) || ($0.label?.localizedCaseInsensitiveContains(query) ?? false)
+        }
     }
 
     private struct DuplicateGroup {
@@ -184,7 +218,7 @@ private struct FindingRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(finding.name).lineLimit(1).truncationMode(.middle)
+                    Text(finding.displayName).lineLimit(1).truncationMode(.middle)
                     badge
                 }
                 Text(shortPath(finding.url.deletingLastPathComponent().path))
@@ -198,6 +232,13 @@ private struct FindingRow: View {
                         .foregroundStyle(.red)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                } else if finding.isDevLocked, let guarded = finding.devGuard {
+                    Label(finding.note ?? guarded.kind.title, systemImage: "lock.shield")
+                        .font(.caption)
+                        .foregroundStyle(.blue)
+                        .lineLimit(1)
+                        .help("Geliştirici koruması açık: kullandığın \(guarded.kind.title.lowercased()) silinmez. "
+                              + "Kapatmak için bu sayfanın üstündeki düğmeyi kullan.")
                 } else if let owner = finding.inUseBy {
                     Text("\(owner) açık — kapatıp yeniden tara")
                         .font(.caption)
@@ -207,6 +248,7 @@ private struct FindingRow: View {
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
+                        .help(note)
                 }
             }
 
@@ -245,6 +287,8 @@ private struct FindingRow: View {
     private var badge: some View {
         if finding.critical != nil {
             tag("kritik", .red)
+        } else if finding.isDevLocked {
+            tag("korunuyor", .blue)
         } else {
             riskBadge
         }

@@ -1,5 +1,5 @@
 # Derleme çıktıları
-.build/
+.build*/
 build/
 dist/
 .swiftpm/

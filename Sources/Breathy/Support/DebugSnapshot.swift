@@ -22,6 +22,7 @@ enum DebugSnapshot {
         if let j = args.firstIndex(of: "--scan"), j + 1 < args.count,
            let data = try? Data(contentsOf: URL(fileURLWithPath: args[j + 1])),
            var scan = try? JSONDecoder().decode(ScanResult.self, from: data) {
+            scan.findings = scan.findings.map(ResultStore.guardLegacyDeveloperData)
             var demoHistory: [CleanRecord] = []
             if args.contains("--demo") {  // yeni panel parçalarını görmek için örnek veri
                 model.showAreasForPreview([.development, .aiCoding, .media])
@@ -45,6 +46,26 @@ enum DebugSnapshot {
                 leftover.markCritical(CriticalData.Kind.cryptoWallet.reason)
                 scan.findings += [shot, leftover]
                 let day: TimeInterval = 86_400
+                // Geliştirici koruması: kullanılan ve uzun süredir kullanılmayan simülatör, emülatör ve model.
+                func dev(_ rel: String, _ category: ScanCategory, _ kind: DevGuard.Kind, _ label: String,
+                         _ bytes: Int64, daysAgo: Double, note: String) -> Finding {
+                    let used = Date().addingTimeInterval(-daysAgo * day)
+                    var f = Finding(path: home + "/" + rel, category: category, risk: .review, bytes: bytes,
+                                    lastUsed: used, suggested: false, note: note)
+                    f.devGuard = DevGuard.make(kind, lastUsed: used, now: Date())
+                    f.label = label
+                    return f
+                }
+                scan.findings += [
+                    dev("Library/Developer/CoreSimulator/Devices/1A2B", .xcode, .simulator, "iPhone 17 Pro · iOS 26.2",
+                        4_800_000_000, daysAgo: 1, note: "iOS 26.2 simülatörü — içindeki uygulamalar ve test verileriyle"),
+                    dev("Library/Developer/CoreSimulator/Devices/3C4D", .xcode, .simulator, "iPad Air · iOS 18.0",
+                        3_100_000_000, daysAgo: 240, note: "iOS 18.0 simülatörü — içindeki uygulamalar ve test verileriyle · 240 gündür kullanılmıyor"),
+                    dev(".android/avd/Pixel_8_API_35.avd", .xcode, .emulator, "Pixel 8 API 35",
+                        6_200_000_000, daysAgo: 12, note: "Android emülatörü — içindeki uygulamalar ve verilerle"),
+                    dev(".cache/huggingface/hub/models--meta--llama-3", .devCaches, .aiModel, "meta/llama-3",
+                        8_400_000_000, daysAgo: 150, note: "Hugging Face model — silersen yeniden indirilir · 150 gündür kullanılmıyor"),
+                ]
                 for record in [
                     CleanRecord(date: Date().addingTimeInterval(-9 * day), kind: .selection, freedBytes: 14_400_000_000,
                                 trashedBytes: 120_000_000,
@@ -100,7 +121,7 @@ enum DebugSnapshot {
             await capture(MenuPanel(model: model), size: nil, to: out.appending(path: "gercek-panel-acildi-koyu.png"),
                           settle: .milliseconds(1800), dark: true)
             for (category, name) in [(ScanCategory.caches, "onbellek"), (.duplicates, "cift"), (.largeFiles, "buyuk"),
-                                     (.screenCaptures, "ekran"), (.appLeftovers, "artik")] {
+                                     (.screenCaptures, "ekran"), (.appLeftovers, "artik"), (.xcode, "xcode")] {
                 model.detailsCategory = category
                 await capture(DetailsView(model: model), size: NSSize(width: 900, height: 600),
                               to: out.appending(path: "gercek-detaylar-\(name).png"))

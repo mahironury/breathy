@@ -87,6 +87,8 @@ struct MenuPanel: View {
 
             ScanSection(model: model)
 
+            PermissionLeftoversRow(model: model)
+
             SecuritySection(model: model)
 
             ICloudCard(

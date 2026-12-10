@@ -65,6 +65,7 @@ struct Scanner: Sendable {
 
         try ctx.phase("Önbellekler ve loglar")
         findings += try knownLocations(ctx)
+        findings += try developerData(ctx)  // simülatörler, emülatörler, modeller (tek tek)
 
         try ctx.phase("Uygulama verileri")
         findings += try libraryAppData(ctx)
@@ -93,6 +94,7 @@ struct Scanner: Sendable {
         )
         findings += archives
 
+        findings = markDeveloperData(findings)
         try ctx.phase("Kritik dosyalar denetleniyor")
         findings = try markCritical(findings, ctx)
 

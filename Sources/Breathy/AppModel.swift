@@ -58,6 +58,12 @@ final class AppModel {
     /// Son güvenlik denetiminin sonucu (günde bir kez yenilenir).
     private(set) var security: SecurityReport?
     private(set) var isCheckingSecurity = false
+    /// "Geliştirici koruması" açık mı (Detaylar'daki düğme; varsayılan açık).
+    private(set) var devProtection = DevProtection.isOn
+    /// Kaldırılmış uygulamalardan Gizlilik ve Güvenlik listelerinde kalan izinler.
+    private(set) var permissionLeftovers: [PermissionLeftover] = []
+    /// İzin veritabanı okunabildi mi (okunamazsa Tam Disk Erişimi gerekir).
+    private(set) var permissionsReadable = true
     /// Güvenlik bulgularından "Yok say" denenler (kimlikleri).
     private(set) var securityIgnored = SecurityStore.ignored()
     /// GitHub'da daha yeni bir sürüm varsa dolu.
@@ -127,6 +133,7 @@ final class AppModel {
         Task {
             try? await Task.sleep(for: .seconds(30))
             checkSecurityIfDue()
+            refreshPermissionLeftovers()
         }
 
         // Güncellemeden sonraki ilk açılış: haber ver.
@@ -402,6 +409,7 @@ final class AppModel {
                 resetSelection()
                 if persistsResults { ResultStore.save(result) }
                 show("✓ Tarama bitti: \(ByteFormat.string(result.cleanableBytes)) temizlenebilir")
+                refreshPermissionLeftovers()
             case .failure(let error) where error is CancellationError:
                 show("Tarama iptal edildi.")
             case .failure:
@@ -547,6 +555,67 @@ final class AppModel {
         security = report
     }
 
+    // MARK: - Kaldırılan uygulamaların izinleri
+
+    func refreshPermissionLeftovers() {
+        guard securityChecksEnabled else { return }
+        Task {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let result = await Task.detached(priority: .utility) { PermissionLeftovers.find(home: home) }.value
+            permissionLeftovers = result.leftovers
+            permissionsReadable = result.readable
+        }
+    }
+
+    func showPermissionLeftovers() {
+        refreshPermissionLeftovers()
+        PermissionLeftoversWindowController.shared.show(model: self)
+    }
+
+    /// Seçilen uygulamaların izinlerini macOS'un kendi aracıyla kaldırır. Yönetici izni gerekiyorsa önce
+    /// Breathy kendi adıyla ne isteneceğini söyler; ardından macOS'un şifre penceresi açılır ("Breathy
+    /// değişiklik yapmak istiyor").
+    func removePermissions(_ items: [PermissionLeftover]) {
+        let removable = items.filter(\.removable)
+        guard !removable.isEmpty else { return }
+        if removable.contains(where: \.needsAdmin), !Self.confirmPermissionRemoval(removable) { return }
+        let finished = PermissionLeftovers.remove(removable)
+        Task {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let result = await Task.detached(priority: .userInitiated) { PermissionLeftovers.find(home: home) }.value
+            permissionLeftovers = result.leftovers
+            permissionsReadable = result.readable
+            let remaining = Set(result.leftovers.map(\.client))
+            let removed = removable.filter { !remaining.contains($0.client) }.count
+            if !finished {
+                show("İzinler kaldırılmadı (yönetici izni verilmedi).")
+            } else if removed == removable.count {
+                show("✓ \(removed) uygulamanın izinleri Gizlilik ve Güvenlik'ten kaldırıldı.")
+            } else {
+                show("\(removed)/\(removable.count) uygulamanın izinleri kaldırıldı; kalanlar için Sistem Ayarları'na bak.")
+            }
+        }
+    }
+
+    private static func confirmPermissionRemoval(_ items: [PermissionLeftover]) -> Bool {
+        guard Bundle.main.bundleIdentifier != nil, NSApp != nil else { return true }
+        let names = items.prefix(4).map(\.name).joined(separator: ", ") + (items.count > 4 ? " ve \(items.count - 4) uygulama daha" : "")
+        let alert = NSAlert()
+        alert.messageText = "Breathy: yönetici izni gerekecek"
+        alert.informativeText = """
+        \(names) silinmiş ama Gizlilik ve Güvenlik listelerinde izinleri duruyor. Bu izinler macOS'un sistem kayıtlarında olduğu için kaldırmak yönetici izni ister.
+
+        "Devam et"e basınca macOS'un kendi şifre penceresi açılacak; o pencerede "Breathy değişiklik yapmak istiyor" yazar. Şifreni yalnızca bu düğmeye bastıktan hemen sonra çıkan o pencereye gir.
+
+        Breathy yalnızca bu uygulamaların izin kayıtlarını siler; başka hiçbir ayara dokunmaz. Uygulamayı yeniden kurarsan izni yeniden ister.
+        """
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Devam et")
+        alert.addButton(withTitle: "Vazgeç")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     // MARK: - Bir daha önerme
 
     func ignore(_ finding: Finding) {
@@ -581,9 +650,27 @@ final class AppModel {
 // MARK: - Seçim ve temizlik
 
 extension AppModel {
-    /// Açık bir uygulamaya ait olmayan, bilgi olmayan, kritik olmayan bulgular seçilebilir.
+    /// Açık bir uygulamaya ait olmayan, bilgi olmayan, kritik olmayan bulgular seçilebilir. Geliştirici
+    /// koruması açıkken kullanılan simülatör, emülatör, yapay zekâ geçmişi ve modeller de seçilemez.
     nonisolated static func isSelectable(_ finding: Finding) -> Bool {
-        finding.risk != .info && finding.inUseBy == nil && finding.critical == nil
+        finding.risk != .info && finding.inUseBy == nil && finding.critical == nil && !finding.isDevLocked
+    }
+
+    func setDevProtection(_ on: Bool) {
+        DevProtection.set(on)
+        devProtection = on
+        if on, let scan = lastScan {
+            selection.subtract(scan.findings.filter(\.isDevLocked).map(\.path))
+        }
+    }
+
+    /// Kategorideki, uzun süredir kullanılmayan geliştirici verileri (simülatör, emülatör, model…).
+    func unusedDeveloperData(in category: ScanCategory) -> [Finding] {
+        findings(in: category).filter { $0.devGuard?.unused == true && Self.isSelectable($0) }
+    }
+
+    func selectUnusedDeveloperData(in category: ScanCategory) {
+        selection.formUnion(unusedDeveloperData(in: category).map(\.path))
     }
 
     func findings(in category: ScanCategory) -> [Finding] {
@@ -599,9 +686,14 @@ extension AppModel {
         if selection.contains(finding.path) { selection.remove(finding.path) } else { selection.insert(finding.path) }
     }
 
+    /// "Tümünü seç" geliştirici verisini atlar: onlar tek tek ya da "kullanılmayanları seç" ile seçilir.
     func setSelection(_ on: Bool, in category: ScanCategory) {
-        let paths = findings(in: category).filter(Self.isSelectable).map(\.path)
-        if on { selection.formUnion(paths) } else { selection.subtract(paths) }
+        let selectable = findings(in: category).filter(Self.isSelectable)
+        if on {
+            selection.formUnion(selectable.filter { $0.devGuard == nil }.map(\.path))
+        } else {
+            selection.subtract(selectable.map(\.path))
+        }
     }
 
     /// Taramanın önerdiklerini seç (otomatik işaretleme).
@@ -651,6 +743,9 @@ extension AppModel {
 
     private func clean(_ selected: [Finding], kind: CleanRecord.Kind) {
         guard cleanWork == nil, !isScanning, let scan = lastScan, !selected.isEmpty else { return }
+        // Geliştirici verisi (simülatör, emülatör, yapay zekâ geçmişi ya da modeli) seçildiyse ayrı onay.
+        let guarded = selected.filter { $0.devGuard != nil }
+        if !guarded.isEmpty, !Self.confirmDeveloperData(guarded) { return }
 
         let cleaner = Cleaner(
             home: FileManager.default.homeDirectoryForCurrentUser,
@@ -737,6 +832,35 @@ extension AppModel {
         }
         report.needsAuthorization = []
         return report
+    }
+
+    /// Geliştirici verisi silinmeden önce ayrı onay: neyin gideceği ve son kullanımı tek tek yazılır.
+    /// Testlerde ve önizlemede sorulmaz.
+    private static func confirmDeveloperData(_ items: [Finding]) -> Bool {
+        guard Bundle.main.bundleIdentifier != nil, NSApp != nil else { return true }
+        let lines = items.prefix(8).map { item -> String in
+            var parts = [item.devGuard?.kind.title ?? "", ByteFormat.string(item.bytes)]
+            if let used = item.lastUsed {
+                let days = Int(Date().timeIntervalSince(used) / 86_400)
+                parts.append(days < 1 ? "bugün kullanıldı" : "son kullanım \(days) gün önce")
+            }
+            return "• \(item.displayName) (\(parts.joined(separator: ", ")))"
+        }
+        let more = items.count > 8 ? "\n… ve \(items.count - 8) öğe daha" : ""
+        let alert = NSAlert()
+        alert.messageText = "Breathy: geliştirici verisi silinecek"
+        alert.informativeText = """
+        Seçtiklerinin arasında geliştirme için önemli veriler var:
+
+        \(lines.joined(separator: "\n"))\(more)
+
+        Simülatör ve emülatörlerle birlikte içlerindeki uygulamalar ve veriler, yapay zekâ araçlarının geçmişi ya da indirilmiş modeller de gider. Hepsi Çöp'e taşınır; Çöp'ü boşaltana kadar geri alabilirsin.
+        """
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Vazgeç")
+        alert.addButton(withTitle: "Yine de temizle")
+        NSApp.activate()
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// Şifre penceresinden önce Breathy'nin kendi uyarısı. Testlerde ve önizlemede sorulmaz.

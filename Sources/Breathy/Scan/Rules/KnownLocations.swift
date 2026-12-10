@@ -43,8 +43,7 @@ extension Scanner {
         LocationRule("Library/Developer/Xcode/Archives", .xcode, .review, eachChild: true,
                      note: "Uygulama arşivleri (App Store'a gönderilenlerin hata ayıklama bilgisi içinde)", suggested: false),
         LocationRule("Library/Developer/CoreSimulator/Caches", .xcode, .safe),
-        LocationRule("Library/Developer/CoreSimulator/Devices", .xcode, .review,
-                     note: "iOS simülatörleri — silersen Xcode yeniden indirir ve kurar", suggested: false),
+        // iOS simülatörleri tek tek, son kullanım tarihiyle: bkz. DeveloperData.simulators.
 
         // Fotoğraf / video / tasarım
         LocationRule("Library/Application Support/Adobe/Common/Media Cache Files", .mediaCaches, .safe, note: "Adobe medya önbelleği"),
@@ -146,6 +145,8 @@ extension Scanner {
                 if rule.path == "Library/Caches", Self.devCacheNames.contains(lower), env.areas.contains(.development) {
                     category = .devCaches
                 }
+                // Hugging Face ve LM Studio modelleri tek tek listelenir (DeveloperData.aiModels).
+                if rule.path == ".cache", lower == "huggingface" || lower == "lm-studio" { continue }
                 if rule.path == ".cache", Self.modelCacheNames.contains(lower) {
                     risk = .review
                     note = "Yapay zekâ modelleri — silersen yeniden indirilir"
@@ -156,15 +157,16 @@ extension Scanner {
                 ctx.setFolder(target)
                 // Uygulama önbelleklerinde içindeki en yeni dosyanın tarihine de bakılır (kullanılıyor mu?).
                 let isAppCache = category == .caches
-                let measured: (bytes: Int64, newest: Date?) = isAppCache
+                let isModelCache = rule.path == ".cache" && Self.modelCacheNames.contains(lower)
+                let measured: (bytes: Int64, newest: Date?) = isAppCache || isModelCache
                     ? try measureWithNewest(target, ctx) : (try measure(target, ctx), nil)
                 let bytes = measured.bytes
                 ctx.addSize(rule.path, bytes)
                 let isInfo = rule.risk == .info
                 let threshold = rule.category == .appData ? limits.appDataBytes : isInfo ? 1 : limits.minItemBytes
                 guard bytes >= threshold else { continue }
-                var suggested = rule.suggested
-                var lastUsed: Date? = nil
+                var suggested = rule.suggested && !isModelCache  // modeller hiçbir zaman otomatik seçilmez
+                var lastUsed: Date? = isModelCache ? measured.newest : nil
                 if isAppCache {
                     let advice = cacheSuggestion(name: lower, newest: measured.newest)
                     suggested = advice.suggested
