@@ -126,6 +126,9 @@ enum DebugSnapshot {
                 await capture(DetailsView(model: model), size: NSSize(width: 900, height: 600),
                               to: out.appending(path: "gercek-detaylar-\(name).png"))
             }
+            model.showTrashNoticeForPreview(TrashSummary(diskBytes: 77_000_000, items: 1),
+                                            blocked: [URL(fileURLWithPath: "/System/Applications/Calculator.app")])
+            await capture(MenuPanel(model: model), size: nil, to: out.appending(path: "gercek-panel-cop.png"))
             await capture(UsageProfileView(model: model), size: nil, to: out.appending(path: "gercek-profil.png"))
             await capture(SystemDataView(model: model), size: nil, to: out.appending(path: "gercek-sistem-verileri.png"))
             await capture(HistoryView(model: model), size: NSSize(width: 620, height: 420),

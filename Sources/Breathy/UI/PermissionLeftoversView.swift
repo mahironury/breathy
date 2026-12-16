@@ -37,13 +37,22 @@ struct PermissionLeftoversView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 16)
-                if !removable.isEmpty {
+                if model.isRemovingPermissions {
+                    ProgressView().controlSize(.small)
+                } else if !removable.isEmpty {
                     Button("Hepsini kaldır") { model.removePermissions(removable) }
                         .controlSize(.large)
-                        .help(removable.contains(where: \.needsAdmin) ? "Yönetici şifresi ister; önce Breathy ne olacağını söyler" : "")
                 }
             }
             .padding(20)
+            if let message = model.permissionMessage {
+                Text(message)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(message.hasPrefix("✓") ? .green : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 14)
+            }
             Divider()
             if !model.permissionsReadable {
                 ContentUnavailableView("İzinler okunamadı", systemImage: "lock",
@@ -63,13 +72,12 @@ struct PermissionLeftoversView: View {
                             if !item.removable {
                                 Text("Program yoluyla kaydedilmiş; Sistem Ayarları'nda listeden seçip \"−\" ile kaldırabilirsin.")
                                     .font(.caption).foregroundStyle(.secondary)
-                            } else if item.needsAdmin {
-                                Text("Yönetici şifresi gerekir.").font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         Spacer()
                         if item.removable {
                             Button("Kaldır") { model.removePermissions([item]) }
+                                .disabled(model.isRemovingPermissions)
                         } else {
                             Button("Ayarları aç") { SystemLinks.perform(.openPrivacySecuritySettings, path: nil) }
                         }

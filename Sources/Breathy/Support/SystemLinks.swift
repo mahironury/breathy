@@ -55,6 +55,10 @@ enum SystemLinks {
     }
 
     /// Breathy.app'i Finder'da seçili göster (izin listesine sürüklemek için).
+    static func openTrash() {
+        NSWorkspace.shared.open(TrashService.user.localTrash)
+    }
+
     static func revealApp() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }

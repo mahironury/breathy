@@ -62,6 +62,16 @@ struct TrashSection: View {
                 .buttonStyle(PanelButtonStyle(tint: .red))
                 .disabled(summary.isEmpty)
 
+                if let notice = model.trashNotice, !summary.isEmpty {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 4)
+                    Button("Finder'da Çöp'ü aç") { SystemLinks.openTrash() }
+                        .controlSize(.small)
+                        .padding(.leading, 4)
+                }
                 if summary.iCloudItems > 0 {
                     Text("iCloud Drive çöpü: \(summary.iCloudItems) öğe · \(ByteFormat.string(summary.iCloudBytes))")
                         .font(.caption)

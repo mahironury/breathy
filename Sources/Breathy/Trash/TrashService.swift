@@ -16,6 +16,9 @@ struct TrashEmptyResult: Sendable, Equatable {
     var freedICloudBytes: Int64 = 0
     var removed = 0
     var failed = 0
+    /// Başka bir kullanıcıya (çoğunlukla sisteme) ait olduğu için yönetici izni olmadan silinemeyenler;
+    /// örn. App Store'dan kurulmuş uygulamalar. Breathy bunlar için şifre istemez, Finder'a bırakır.
+    var needsAdmin: [URL] = []
 }
 
 enum TrashError: Error, Equatable {
@@ -68,6 +71,8 @@ struct TrashService: Sendable {
             if Self.remove(item, under: localTrash) {
                 result.removed += 1
                 result.freedDiskBytes += size
+            } else if Self.hasForeignOwner(item) {
+                result.needsAdmin.append(item)
             } else {
                 result.failed += 1
             }
@@ -81,12 +86,28 @@ struct TrashService: Sendable {
                     result.removed += 1
                     result.freedDiskBytes += disk
                     result.freedICloudBytes += cloud
+                } else if Self.hasForeignOwner(item) {
+                    result.needsAdmin.append(item)
                 } else {
                     result.failed += 1
                 }
             }
         }
         return result
+    }
+
+    // MARK: - Sisteme ait öğeler
+
+    /// Öğenin kendisi ya da içindeki bir şey başka bir kullanıcıya mı ait?
+    static func hasForeignOwner(_ item: URL, user: uid_t = getuid()) -> Bool {
+        func foreign(_ url: URL) -> Bool {
+            var info = stat()
+            return lstat(url.path, &info) == 0 && info.st_uid != user
+        }
+        if foreign(item) { return true }
+        guard let e = FileManager.default.enumerator(at: item, includingPropertiesForKeys: nil, errorHandler: { _, _ in true })
+        else { return false }
+        return e.contains { ($0 as? URL).map(foreign) ?? false }
     }
 
     // MARK: - Yardımcılar

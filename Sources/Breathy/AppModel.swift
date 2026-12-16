@@ -64,6 +64,12 @@ final class AppModel {
     private(set) var permissionLeftovers: [PermissionLeftover] = []
     /// İzin veritabanı okunabildi mi (okunamazsa Tam Disk Erişimi gerekir).
     private(set) var permissionsReadable = true
+    private(set) var isRemovingPermissions = false
+    /// Son boşaltmada Çöp'te kalanlar ve nedeni; panelde Çöp düğmesinin altında durur.
+    private(set) var trashNotice: String?
+    private(set) var trashBlocked: [URL] = []
+    /// Son kaldırma denemesinin sonucu; izin penceresinde gösterilir.
+    private(set) var permissionMessage: String?
     /// Güvenlik bulgularından "Yok say" denenler (kimlikleri).
     private(set) var securityIgnored = SecurityStore.ignored()
     /// GitHub'da daha yeni bir sürüm varsa dolu.
@@ -332,39 +338,33 @@ final class AppModel {
                 do { return .ready(try service.summary()) } catch { return .needsPermission }
             }.value
             self.trash = state
+            // Kalanlar Finder'dan silindiyse uyarı da kalksın.
+            let blockedGone = !trashBlocked.isEmpty
+                && trashBlocked.allSatisfy { (try? FileManager.default.attributesOfItem(atPath: $0.path)) == nil }
+            if blockedGone || state == .ready(TrashSummary()) {
+                trashNotice = nil
+                trashBlocked = []
+            }
         }
     }
 
     func emptyTrash() {
         guard case .ready(let summary) = trash, !summary.isEmpty, !isEmptyingTrash else { return }
         isEmptyingTrash = true
-        let itemCount = summary.items + summary.iCloudItems
+        trashNotice = nil
+        trashBlocked = []
 
         let service = trashService
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> TrashEmptyResult? in
                 try? service.empty()
             }.value
-            isEmptyingTrash = false
-
             if let result {
-                addHistory(CleanRecord(date: Date(), kind: .trash, freedBytes: result.freedDiskBytes,
-                                       trashedBytes: 0, items: [], itemCount: itemCount))
-                var details: [String] = []
-                if result.freedICloudBytes > 0 {
-                    details.append("iCloud çöpünden \(ByteFormat.string(result.freedICloudBytes)) silindi")
-                }
-                if result.failed > 0 {
-                    details.append("\(result.failed) öğe silinemedi")
-                }
-                if result.freedDiskBytes > 0 {
-                    celebrate(result.freedDiskBytes, detail: details.isEmpty ? "Çöp boşaltıldı" : details.joined(separator: " · "))
-                } else {
-                    show((["✓ Çöp boşaltıldı"] + details).joined(separator: " · "))
-                }
+                finishEmptyingTrash(result)
             } else {
                 trash = .needsPermission
             }
+            isEmptyingTrash = false
 
             refreshTrash(force: true)
             refreshDisk()
@@ -372,6 +372,42 @@ final class AppModel {
             try? await Task.sleep(for: .seconds(3))
             refreshDisk()
         }
+    }
+
+    private func finishEmptyingTrash(_ result: TrashEmptyResult) {
+        trashNotice = Self.trashNotice(for: result)
+        trashBlocked = result.needsAdmin
+        guard result.removed > 0 else { return }  // hiçbir şey silinmediyse "boşaltıldı" denmez, geçmişe yazılmaz
+        addHistory(CleanRecord(date: Date(), kind: .trash, freedBytes: result.freedDiskBytes,
+                               trashedBytes: 0, items: [], itemCount: result.removed))
+        let cloud = result.freedICloudBytes > 0
+            ? "iCloud çöpünden \(ByteFormat.string(result.freedICloudBytes)) silindi" : nil
+        let complete = trashNotice == nil
+        if result.freedDiskBytes > 0 {
+            celebrate(result.freedDiskBytes, detail: cloud ?? (complete ? "Çöp boşaltıldı" : "Çöp'ün bir kısmı silindi"))
+        } else if complete {
+            show(["✓ Çöp boşaltıldı", cloud].compactMap { $0 }.joined(separator: " · "))
+        }
+    }
+
+    /// Çöp'te kalanlar ve nedeni; hepsi silindiyse nil.
+    nonisolated static func trashNotice(for result: TrashEmptyResult) -> String? {
+        var parts: [String] = []
+        if !result.needsAdmin.isEmpty {
+            let names = result.needsAdmin.prefix(2).map(\.lastPathComponent).joined(separator: ", ")
+                + (result.needsAdmin.count > 2 ? " ve \(result.needsAdmin.count - 2) öğe daha" : "")
+            parts.append("\(names) sisteme ait; Breathy silemez.")
+        }
+        if result.failed > 0 { parts.append("\(result.failed) öğe silinemedi.") }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: " ") + " Finder'dan Çöp'ü boşaltabilirsin."
+    }
+
+    /// Geliştirme önizlemesi: Çöp'te kalan öğe uyarısını göstermek için.
+    func showTrashNoticeForPreview(_ summary: TrashSummary, blocked: [URL]) {
+        trash = .ready(summary)
+        trashBlocked = blocked
+        trashNotice = Self.trashNotice(for: TrashEmptyResult(needsAdmin: blocked))
     }
 
     // MARK: - Tarama
@@ -572,48 +608,37 @@ final class AppModel {
         PermissionLeftoversWindowController.shared.show(model: self)
     }
 
-    /// Seçilen uygulamaların izinlerini macOS'un kendi aracıyla kaldırır. Yönetici izni gerekiyorsa önce
-    /// Breathy kendi adıyla ne isteneceğini söyler; ardından macOS'un şifre penceresi açılır ("Breathy
-    /// değişiklik yapmak istiyor").
+    /// Seçilen uygulamaların izinlerini macOS'un kendi aracıyla kaldırır (şifre gerekmez).
+    /// Sonuç, veritabanı yeniden okunarak söylenir; izin penceresinde ve panelde görünür.
     func removePermissions(_ items: [PermissionLeftover]) {
         let removable = items.filter(\.removable)
-        guard !removable.isEmpty else { return }
-        if removable.contains(where: \.needsAdmin), !Self.confirmPermissionRemoval(removable) { return }
-        let finished = PermissionLeftovers.remove(removable)
+        guard !removable.isEmpty, !isRemovingPermissions else { return }
+        isRemovingPermissions = true
+        permissionMessage = nil
         Task {
             let home = FileManager.default.homeDirectoryForCurrentUser
-            let result = await Task.detached(priority: .userInitiated) { PermissionLeftovers.find(home: home) }.value
+            let result = await Task.detached(priority: .userInitiated) {
+                PermissionLeftovers.remove(removable)
+                return PermissionLeftovers.find(home: home)
+            }.value
             permissionLeftovers = result.leftovers
             permissionsReadable = result.readable
-            let remaining = Set(result.leftovers.map(\.client))
-            let removed = removable.filter { !remaining.contains($0.client) }.count
-            if !finished {
-                show("İzinler kaldırılmadı (yönetici izni verilmedi).")
-            } else if removed == removable.count {
-                show("✓ \(removed) uygulamanın izinleri Gizlilik ve Güvenlik'ten kaldırıldı.")
-            } else {
-                show("\(removed)/\(removable.count) uygulamanın izinleri kaldırıldı; kalanlar için Sistem Ayarları'na bak.")
-            }
+            isRemovingPermissions = false
+            let message = Self.permissionRemovalMessage(asked: removable, remaining: result.leftovers)
+            permissionMessage = message
+            show(message)
         }
     }
 
-    private static func confirmPermissionRemoval(_ items: [PermissionLeftover]) -> Bool {
-        guard Bundle.main.bundleIdentifier != nil, NSApp != nil else { return true }
-        let names = items.prefix(4).map(\.name).joined(separator: ", ") + (items.count > 4 ? " ve \(items.count - 4) uygulama daha" : "")
-        let alert = NSAlert()
-        alert.messageText = "Breathy: yönetici izni gerekecek"
-        alert.informativeText = """
-        \(names) silinmiş ama Gizlilik ve Güvenlik listelerinde izinleri duruyor. Bu izinler macOS'un sistem kayıtlarında olduğu için kaldırmak yönetici izni ister.
-
-        "Devam et"e basınca macOS'un kendi şifre penceresi açılacak; o pencerede "Breathy değişiklik yapmak istiyor" yazar. Şifreni yalnızca bu düğmeye bastıktan hemen sonra çıkan o pencereye gir.
-
-        Breathy yalnızca bu uygulamaların izin kayıtlarını siler; başka hiçbir ayara dokunmaz. Uygulamayı yeniden kurarsan izni yeniden ister.
-        """
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Devam et")
-        alert.addButton(withTitle: "Vazgeç")
-        NSApp.activate()
-        return alert.runModal() == .alertFirstButtonReturn
+    nonisolated static func permissionRemovalMessage(asked: [PermissionLeftover], remaining: [PermissionLeftover]) -> String {
+        let left = Set(remaining.map(\.client))
+        let stuck = asked.filter { left.contains($0.client) }
+        guard !stuck.isEmpty else {
+            return asked.count == 1 ? "✓ \(asked[0].name) izinleri kaldırıldı."
+                : "✓ \(asked.count) uygulamanın izinleri kaldırıldı."
+        }
+        let names = stuck.prefix(3).map(\.name).joined(separator: ", ") + (stuck.count > 3 ? "…" : "")
+        return "\(names) izinleri kaldırılamadı. Sistem Ayarları → Gizlilik ve Güvenlik'te listeden seçip \"−\" ile kaldırabilirsin."
     }
 
     // MARK: - Bir daha önerme
@@ -803,7 +828,7 @@ extension AppModel {
 
     /// Yönetici izni gerekenleri (ör. /Applications'taki uygulamalar) Finder üzerinden Çöp'e taşır;
     /// macOS şifre sorar, kullanıcı onaylarsa taşınır.
-    /// macOS'un şifre penceresinde Breathy'nin adı yazmaz ("Finder değişiklik yapmak istiyor"); bu yüzden
+    /// macOS'un şifre penceresinde Breathy'nin adı yazmaz (işi Finder yapar); bu yüzden
     /// önce Breathy kendi adıyla ne isteneceğini ve açılacak pencerede ne yazacağını söyler. Böylece kullanıcı
     /// beklemediği bir şifre penceresini (zararlı yazılımların sahte pencereleri gibi) ayırt edebilir.
     private func trashWithAuthorization(_ report: CleanReport) async -> CleanReport {
@@ -873,9 +898,9 @@ extension AppModel {
         alert.informativeText = """
         \(names) yönetici izni olmadan Çöp'e taşınamıyor.
 
-        "Devam et"e basınca macOS'un kendi şifre penceresi açılacak. O pencerede "Finder değişiklik yapmak istiyor" yazar; Breathy'nin adı yazmaz, çünkü taşıma işini Finder yapar. Şifreni yalnızca bu düğmeye bastıktan hemen sonra çıkan o pencereye gir.
+        "Devam et"e basınca macOS'un kendi şifre penceresi açılacak. O pencerede Finder'ın adı geçmeli, çünkü taşıma işini Finder yapar. Finder'ın adı geçmiyorsa ya da pencere bu düğmeye bastıktan hemen sonra çıkmadıysa şifreni girme.
 
-        Breathy bunun dışında hiçbir zaman şifre, kurtarma kodu ya da gizli bir bilgi istemez.
+        Breathy kendi adına hiçbir zaman şifre, kurtarma kodu ya da gizli bir bilgi istemez.
         """
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Devam et")

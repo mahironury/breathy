@@ -10,7 +10,7 @@ struct PermissionEntry: Hashable, Sendable, Codable {
     /// Paket kimliği (örn. "com.mitchellh.ghostty") ya da program yolu.
     let client: String
     let isPath: Bool
-    /// Sistem veritabanında (kaldırmak yönetici şifresi ister).
+    /// Sistem veritabanında mı (macOS 27'de bütün kayıtlar orada).
     let systemWide: Bool
     let allowed: Bool
 }
@@ -22,7 +22,6 @@ struct PermissionLeftover: Identifiable, Hashable, Sendable, Codable {
     let entries: [PermissionEntry]
 
     var name: String { PermissionLeftovers.displayName(for: client, isPath: isPath) }
-    var needsAdmin: Bool { entries.contains(where: \.systemWide) }
     /// Paket kimliğiyle kaydedilmiş olanlar macOS'un kendi aracıyla (tccutil) kaldırılabilir; yolla
     /// kaydedilenler kaldırılamaz, Sistem Ayarları'ndan elle silinir.
     var removable: Bool { !isPath }
@@ -160,28 +159,56 @@ enum PermissionLeftovers {
 
     // MARK: - Kaldırma
 
-    /// macOS'un kendi aracıyla (tccutil) uygulamanın bütün izinlerini sıfırlayan komutlar.
-    static func resetCommands(for leftovers: [PermissionLeftover]) -> [String] {
-        leftovers.filter(\.removable)
-            .filter { $0.client.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil }
-            .map { "/usr/bin/tccutil reset All '\($0.client)'" }
+    /// Yer tutucuların kısa süre durduğu klasör. LaunchServices /tmp altındaki uygulamaları tanımadığı için
+    /// kullanıcı klasöründe; her kaldırmadan sonra silinir.
+    static var placeholderDirectory: URL {
+        ResultStore.directory.appending(path: "izin-temizligi", directoryHint: .isDirectory)
     }
 
-    /// Kullanıcı veritabanındakiler şifresiz, sistem veritabanındakiler yönetici izniyle kaldırılır.
-    /// Yönetici izni macOS'un kendi şifre penceresiyle istenir; pencerede "Breathy" yazar (komutu Breathy
-    /// çalıştırır). Dönen değer: kullanıcı vazgeçmediyse true.
-    @MainActor
-    static func remove(_ leftovers: [PermissionLeftover]) -> Bool {
-        let userOnly = leftovers.filter { !$0.needsAdmin }
-        for command in resetCommands(for: userOnly) {
-            let parts = command.split(separator: " ").map { $0.replacingOccurrences(of: "'", with: "") }
-            _ = CommandRunner.output(parts[0], Array(parts.dropFirst()))
-        }
-        let admin = resetCommands(for: leftovers.filter(\.needsAdmin))
-        guard !admin.isEmpty else { return true }
-        let script = admin.joined(separator: "; ").replacingOccurrences(of: "\"", with: "\\\"")
-        var error: NSDictionary?
-        NSAppleScript(source: "do shell script \"\(script)\" with administrator privileges")?.executeAndReturnError(&error)
-        return error == nil
+    /// Yolla kaydedilenler ve tuhaf karakterli kimlikler elenir.
+    static func resettableClients(_ leftovers: [PermissionLeftover]) -> [String] {
+        leftovers.filter(\.removable).map(\.client)
+            .filter { $0.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#, options: .regularExpression) != nil }
     }
+
+    /// Silinmiş uygulamaların izin kayıtlarını macOS'un kendi aracıyla (tccutil) kaldırır. Şifre gerekmez.
+    ///
+    /// tccutil yalnızca bu Mac'te kurulu bir uygulamanın kimliğini kabul eder ("No such bundle identifier");
+    /// silinmiş uygulama için tek başına hiçbir şey yapmaz. Bu yüzden aynı kimlikte, hiçbir şey yapmayan
+    /// bir paket bir anlığına tanıtılır (çalıştırılmaz), kayıt silinir, paket hemen kaldırılır.
+    /// Sonuca tccutil'in sözüyle değil, veritabanı yeniden okunarak karar verilir (bkz. AppModel).
+    static func remove(_ leftovers: [PermissionLeftover], in directory: URL = placeholderDirectory,
+                       isInstalled: (String) -> Bool = isInstalled) {
+        for client in resettableClients(leftovers) {
+            // Bu arada yeniden kurulduysa dokunma: geçerli izinlerini silerdik.
+            guard !isInstalled(client) else { continue }
+            withPlaceholder(client, in: directory) {
+                _ = CommandRunner.output("/usr/bin/tccutil", ["reset", "All", client])
+            }
+        }
+    }
+
+    static func withPlaceholder(_ bundleID: String, in directory: URL, _ body: () -> Void) {
+        let fm = FileManager.default
+        let app = directory.appending(path: "\(UUID().uuidString).app", directoryHint: .isDirectory)
+        defer {
+            _ = CommandRunner.output(lsregister, ["-u", app.path])
+            try? fm.removeItem(at: directory)
+        }
+        let info: [String: Any] = ["CFBundleIdentifier": bundleID, "CFBundleName": "Breathy yer tutucu",
+                                   "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+                                   "CFBundleExecutable": "yer-tutucu"]
+        let contents = app.appending(path: "Contents", directoryHint: .isDirectory)
+        let program = contents.appending(path: "MacOS/yer-tutucu")  // program dosyası yoksa tccutil paketi tanımıyor
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0),
+              (try? fm.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil,
+              (try? data.write(to: contents.appending(path: "Info.plist"))) != nil,
+              fm.createFile(atPath: program.path, contents: Data("#!/bin/sh\nexit 0\n".utf8),
+                            attributes: [.posixPermissions: 0o755]),
+              LSRegisterURL(app as CFURL, true) == noErr else { return }
+        body()
+    }
+
+    private static let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+        + "LaunchServices.framework/Support/lsregister"
 }

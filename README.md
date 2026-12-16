@@ -72,7 +72,7 @@ Breathy bunların hepsine bakar ve sana anlaşılır bir liste sunar: neyin ne k
 - **Açık uygulamalara saygı duyar:** Çalışan bir uygulamanın verisi silinmez. Önce kapatman istenir.
 - **Her kopyadan biri kalır:** Aynı dosyanın kopyalarından en az biri her zaman korunur.
 - **Bilgisayarı yavaşlatmaz:** Diski arka planda taramaz, sadece sen istediğinde tarar. Arka planda yalnızca günde bir kez kısa bir güvenlik denetimi yapar. Boştayken neredeyse hiç kaynak kullanmaz.
-- **Şifre istemeden önce söyler:** Yönetici izni gerektiğinde Breathy önce kendi adıyla neyin isteneceğini ve açılacak pencerede ne yazacağını söyler. Bunun dışında hiçbir zaman şifre, kurtarma kodu ya da gizli bir bilgi istemez.
+- **Kendi adına şifre istemez:** Breathy hiçbir zaman şifre, kurtarma kodu ya da gizli bir bilgi istemez. Sisteme ait bir uygulamayı Çöp'e taşımak yönetici izni gerektirirse bu izni Finder ister; Breathy önce haber verir.
 - **Verin sende kalır:** Breathy internete sadece yeni sürüm var mı diye bakmak için bağlanır.
 
 ## Gereken
