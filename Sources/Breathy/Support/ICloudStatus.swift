@@ -13,7 +13,7 @@ struct ICloudStatus: Codable, Sendable, Equatable {
     /// Bu Mac iCloud kotasına dosya gönderiyor mu?
     var macUploadsFiles: Bool { driveEnabled || desktopDocumentsEnabled }
 
-    static func read(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ICloudStatus {
+    static func read(home: URL = UserHome.url) -> ICloudStatus {
         let accounts = CFPreferencesCopyAppValue("Accounts" as CFString, "MobileMeAccounts" as CFString)
             as? [[String: Any]]
         if let accounts, !accounts.isEmpty { return parse(accounts) }
@@ -61,7 +61,7 @@ enum ScreenshotSettings {
     private static var domain: CFString { "com.apple.screencapture" as CFString }
 
     /// Ayar yoksa macOS Masaüstü'ne kaydeder.
-    static func location(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+    static func location(home: URL = UserHome.url) -> URL {
         if let raw = CFPreferencesCopyAppValue("location" as CFString, domain) as? String, !raw.isEmpty {
             let expanded = raw.hasPrefix("~") ? home.path + raw.dropFirst() : raw
             return URL(fileURLWithPath: expanded, isDirectory: true)
@@ -70,7 +70,7 @@ enum ScreenshotSettings {
     }
 
     /// Önerilen iCloud dışı klasör: ~/Pictures/Ekran Görüntüleri
-    static func suggestedFolder(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+    static func suggestedFolder(home: URL = UserHome.url) -> URL {
         home.appending(path: "Pictures/Ekran Görüntüleri", directoryHint: .isDirectory)
     }
 

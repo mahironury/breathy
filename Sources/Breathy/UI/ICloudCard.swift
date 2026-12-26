@@ -8,7 +8,7 @@ struct ICloudCard: View {
     let screenshotsGoToICloud: Bool
     let moveScreenshots: () -> Void
 
-    private var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
+    private var home: String { UserHome.path }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

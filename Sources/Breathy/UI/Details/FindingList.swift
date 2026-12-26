@@ -201,7 +201,7 @@ private struct FindingRow: View {
     let reveal: () -> Void
     let ignore: () -> Void
 
-    private var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
+    private var home: String { UserHome.path }
 
     var body: some View {
         HStack(spacing: 10) {

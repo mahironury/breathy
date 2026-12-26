@@ -26,7 +26,7 @@ enum DebugSnapshot {
             var demoHistory: [CleanRecord] = []
             if args.contains("--demo") {  // yeni panel parçalarını görmek için örnek veri
                 model.showAreasForPreview([.development, .aiCoding, .media])
-                let home = FileManager.default.homeDirectoryForCurrentUser.path
+                let home = UserHome.path
                 let gb: Int64 = 1_000_000_000
                 scan.folderSizes = [
                     "Library/Group Containers/group.net.whatsapp.WhatsApp.shared": 45 * gb,
@@ -79,7 +79,7 @@ enum DebugSnapshot {
                                 trashedBytes: 0, items: [], itemCount: 0),
                 ] { demoHistory.append(record) }
                 if args.contains("--demo-old-copy") {
-                    let home = FileManager.default.homeDirectoryForCurrentUser.path
+                    let home = UserHome.path
                     model.showOldCopiesForPreview([OldCopy(path: home + "/Downloads/Breathy/Breathy.app", version: "0.2.0")])
                 }
                 scan.growthSince = scan.date.addingTimeInterval(-3 * 86_400)
@@ -140,6 +140,9 @@ enum DebugSnapshot {
                           to: out.appending(path: "gercek-guvenlik.png"))
             await capture(SecurityView(model: model), size: NSSize(width: 700, height: 640),
                           to: out.appending(path: "gercek-guvenlik-koyu.png"), dark: true)
+            // Listenin tamamı (en alttaki Keşifler dahil).
+            await capture(SecurityView(model: model), size: NSSize(width: 700, height: 1500),
+                          to: out.appending(path: "gercek-guvenlik-uzun.png"))
             await capture(MenuBarLabel(model: model).padding(.horizontal, 10).padding(.vertical, 4),
                           size: nil, to: out.appending(path: "menu-cubugu-guvenlik.png"))
             model.detailsCategory = .docker
@@ -160,7 +163,7 @@ enum DebugSnapshot {
             decoder.dateDecodingStrategy = .iso8601
             if let report = try? decoder.decode(SecurityReport.self, from: data) { return report }
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let home = UserHome.path
         return SecurityReport(date: Date(), findings: [
             SecurityFinding(id: "demo-finder", area: .startup, severity: .critical, title: "Gizli yerde şüpheli bir uygulama",
                             detail: "Finder adında, macOS'un kendi uygulaması gibi görünen ama Apple imzalı olmayan bir uygulama.\nKonum: ~/Library/Caches/com.apple.finder/Finder.app\nKimlik: apple.finder.system",

@@ -28,11 +28,13 @@ extension SecurityAction {
         case .openSharingSettings: "Paylaşma ayarlarını aç"
         case .openLoginItemsSettings: "Oturum Açma Öğeleri'ni aç"
         case .openPrivacySecuritySettings: "Gizlilik ve Güvenlik'i aç"
+        case .renewFullDiskAccess: "İzni yenile…"
         case .openFileVaultSettings: "FileVault ayarını aç"
         case .openFirewallSettings: "Güvenlik duvarı ayarını aç"
         case .openNetworkSettings: "Ağ ayarlarını aç"
         case .openUsersSettings: "Kullanıcılar ve Gruplar'ı aç"
         case .openProfilesSettings: "Aygıt Yönetimi'ni aç"
+        case .openSoftwareUpdateSettings: "Yazılım Güncelleme'yi aç"
         }
     }
 }
@@ -179,8 +181,53 @@ struct SecurityView: View {
                     }
                 }
             }
+            if !model.discoveries.isEmpty {
+                Section {
+                    DiscoveriesGroup(discoveries: model.discoveries)
+                } header: {
+                    HStack {
+                        Text("Keşifler (\(model.discoveries.count))")
+                        Spacer()
+                        Button("Dışa aktar…") { model.exportDiscoveries() }
+                            .controlSize(.small)
+                            .help("Kullanıcı adı, bilgisayar adı ve komutlardaki şifreler gizlenmiş bir Markdown dosyası kaydeder. Paylaşmadan önce oku.")
+                    }
+                }
+            }
         }
         .listStyle(.inset)
+    }
+}
+
+/// Breathy'nin bu Mac'te bugüne kadar bulduğu uyarı ve ciddi bulgular; düzelenler de kalır.
+private struct DiscoveriesGroup: View {
+    let discoveries: [Discovery]
+    @State private var expanded = true
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            ForEach(discoveries) { entry in
+                HStack(spacing: 8) {
+                    Image(systemName: entry.severity.icon)
+                        .foregroundStyle(entry.goneSince == nil ? entry.severity.color : .secondary)
+                        .frame(width: 18)
+                    Text(entry.title).lineLimit(1)
+                        .foregroundStyle(entry.goneSince == nil ? .primary : .secondary)
+                    Spacer()
+                    Text(entry.firstSeen.formatted(.dateTime.day().month(.abbreviated).year().locale(turkish)))
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    if entry.goneSince != nil {
+                        Text("görülmüyor").font(.caption).foregroundStyle(.green)
+                    }
+                }
+                .font(.callout)
+                .help(entry.goneSince.map { "Son denetimlerde artık görülmüyor (\($0.formatted(.dateTime.day().month(.wide).locale(turkish))) tarihinden beri)." } ?? "Hâlâ sürüyor.")
+            }
+        } label: {
+            Text("Breathy'nin bu Mac'te bulduğu uyarı ve ciddi bulgular, ilk görüldükleri tarihle. Düzelen ya da yok sayılanlar da burada kalır; liste yalnızca bu Mac'te durur.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

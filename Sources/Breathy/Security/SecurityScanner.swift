@@ -36,15 +36,25 @@ struct SecurityScanner: Sendable {
 
         let apps = AppChecks.findings(env)
         findings += apps.findings; checks.append(apps.summary)
+        let strong = PermissionChecks.findings(env)
+        findings += strong.findings; checks.append(strong.summary)
 
         let remote = AccessChecks.remoteFindings(env)
         findings += remote.findings; checks += remote.summaries
 
         let browser = BrowserChecks.findings(env)
         findings += browser.findings; checks.append(browser.summary)
+        let browserAge = BrowserChecks.ageFindings(env)
+        findings += browserAge.findings; checks.append(browserAge.summary)
 
         let protections = AccessChecks.protectionFindings(env)
         findings += protections.findings; checks += protections.summaries
+        let updates = UpdateChecks.findings(env)
+        findings += updates.findings; checks += updates.summaries
+        let xprotect = UpdateChecks.xprotectFindings(env)
+        findings += xprotect.findings; checks.append(xprotect.summary)
+        let remediator = RemediatorChecks.findings(env)
+        findings += remediator.findings; checks.append(remediator.summary)
 
         // Aynı kimlikli bulgular (ör. iki geçmiş dosyasındaki aynı komut) tek kalır; ağır olan kazanır.
         var unique: [String: SecurityFinding] = [:]

@@ -31,7 +31,7 @@ struct CleanProgress: Sendable, Equatable {
 ///   🟢 safe   → doğrudan silinir (kendiliğinden yeniden oluşur)
 ///   🟡 review → Çöp'e taşınır (geri alınabilir)
 ///   🔴 info   → asla
-/// Her öğe silinmeden hemen önce yeniden denetlenir (PathGuard, kritik veri, açık uygulama, çift grubunda kalan kopya).
+/// Her öğe silinmeden hemen önce yeniden denetlenir (PathGuard, kritik veri, açık uygulama, canlı soket, çift grubunda kalan kopya).
 struct Cleaner: Sendable {
     let home: URL
     let appDirs: [URL]
@@ -68,6 +68,11 @@ struct Cleaner: Sendable {
                 report.skipped.append(CleanIssue(path: finding.path, reason: reason))
                 continue
             }
+            // Yukarıdaki denetim dosyaları okuduğu için sürebilir: yer, silmeden hemen önce bir kez daha denetlenir.
+            if let reason = PathGuard.diskRefusal(finding.url, home: home, appDirs: appDirs) {
+                report.skipped.append(CleanIssue(path: finding.path, reason: reason))
+                continue
+            }
             do {
                 switch finding.risk {
                 case .safe:
@@ -82,7 +87,7 @@ struct Cleaner: Sendable {
                     continue
                 }
             } catch {
-                if finding.risk == .review, Self.isPermissionError(error) {
+                if finding.risk == .review, Self.isPermissionError(error), canAuthorize(finding.url) {
                     report.needsAuthorization.append(finding.path)
                 } else {
                     report.failed.append(CleanIssue(path: finding.path, reason: Self.describe(error)))
@@ -102,12 +107,15 @@ struct Cleaner: Sendable {
             return "Geliştirici koruması açık: \(finding.devGuard?.kind.title ?? "geliştirici verisi") silinmez"
         }
         guard (try? fm.attributesOfItem(atPath: finding.path)) != nil else { return "Zaten yok" }
-        guard PathGuard.canDelete(finding.url, home: home, appDirs: appDirs) else { return "Korunan konum" }
+        if let reason = locationRefusal(finding.url) { return reason }
         // Kritik veri: taramada işaretlenmiş olsun olmasın (eski sonuçlar, süreye sığmayan içerik) yeniden bakılır.
         if let reason = finding.critical ?? CriticalData.check(finding, home: home.path, budget: nil)?.reason {
             return "Kritik — \(reason). Breathy bunu silmez"
         }
         if let owner = currentOwner(of: finding) { return "\(owner) açık — önce kapat" }
+        if [.caches, .devCaches].contains(finding.category), let program = LiveSocket.owner(in: finding.url) {
+            return "\(program) bu önbelleği şu an kullanıyor — önce kapat"
+        }
         if let groupID = finding.groupID {
             let survivors = (groups[groupID] ?? []).filter {
                 !removing.contains($0.path) && fm.fileExists(atPath: $0.path)
@@ -117,12 +125,29 @@ struct Cleaner: Sendable {
         return nil
     }
 
+    /// Yer denetimi: yolun kendisi ve diskte gösterdiği yer.
+    func locationRefusal(_ url: URL) -> String? {
+        guard PathGuard.canDelete(url, home: home, appDirs: appDirs) else { return "Korunan konum" }
+        return PathGuard.diskRefusal(url, home: home, appDirs: appDirs)
+    }
+
+    /// Yönetici şifresiyle taşınabilir mi? Yalnızca doğrudan /Applications gibi bir uygulama klasöründeki
+    /// uygulamalar: ev klasöründeki bir üst klasör, şifre penceresi açıkken başka bir yere çevrilebilir.
+    func canAuthorize(_ url: URL) -> Bool {
+        let parent = PathGuard.normalize(url.deletingLastPathComponent())
+        let homePath = PathGuard.normalize(home)
+        return url.pathExtension.lowercased() == "app" && locationRefusal(url) == nil
+            && appDirs.map(PathGuard.normalize).contains { $0 == parent && !$0.hasPrefix(homePath + "/") }
+    }
+
     /// Bu öğenin sahibi uygulama şu an açık mı? (tarama sonrası açılmış olabilir)
     func currentOwner(of finding: Finding) -> String? {
         switch finding.category {
         case .caches, .devCaches:
+            // Uygulamanın veri klasöründeki önbellek ("Slack/Cache"): sahibi klasör adından anlaşılmaz.
             let name = finding.name.lowercased()
             return runningApps[Scanner.cacheOwners[name] ?? name]
+                ?? Scanner.knownAppOwner(of: finding.path, home: home.path, runningApps: runningApps)
         case .unusedApps:
             guard let id = Bundle(url: finding.url)?.bundleIdentifier?.lowercased() else { return nil }
             return runningApps[id]

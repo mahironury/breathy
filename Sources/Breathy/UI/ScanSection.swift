@@ -94,6 +94,17 @@ struct ScanSummaryView: View {
                 Text("temizlenebilir").foregroundStyle(.secondary)
             }
 
+            if let blocked = result.blockedFolders, !blocked.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(DiskAccess.warning(blocked), systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Ayarları Aç") { SystemLinks.openFullDiskAccess() }
+                        .controlSize(.small)
+                }
+            }
+
             let critical = result.criticalFindings
             if let first = critical.first {
                 Button { openDetails(first.category) } label: {
@@ -201,7 +212,7 @@ struct QuickCleanSection: View {
                 if confirming {
                     confirmCard(count: items.count, bytes: bytes)
                 } else {
-                    Button { confirming = true } label: {
+                    Button { confirming = model.readyToClean() } label: {
                         PanelRow(icon: "sparkles", title: "Güvenli olanları temizle", trailing: ByteFormat.string(bytes))
                     }
                     .buttonStyle(PanelButtonStyle(tint: .green))

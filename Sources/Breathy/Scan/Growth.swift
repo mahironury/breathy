@@ -95,6 +95,8 @@ extension ScanResult {
     /// (ilk tarama ya da 0.1 sürümünün kaydı) karşılaştırma yapılmaz.
     mutating func compareGrowth(with previous: ScanResult?, minDelta: Int64 = Growth.minDeltaBytes) {
         guard let previous, let old = previous.folderSizes, let new = folderSizes else { return }
+        // Eksik tarama ölçemediği klasörü küçük gösterir; izin gelince "büyümüş" sanılırdı.
+        guard blockedFolders == nil, previous.blockedFolders == nil else { return }
         growth = Growth.compute(old: old, new: new, minDelta: minDelta)
         growthSince = previous.date
     }

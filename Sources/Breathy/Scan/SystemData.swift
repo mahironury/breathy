@@ -113,7 +113,8 @@ enum SystemData {
     }
 
     static func localSnapshots() async -> [Date] {
-        let result = await Command.run("/usr/bin/tmutil", ["listlocalsnapshots", "/"], timeout: 15)
-        return result.status == 0 ? parseSnapshots(result.output) : []
+        await Task.detached(priority: .utility) {
+            CommandRunner.output("/usr/bin/tmutil", ["listlocalsnapshots", "/"]).map(parseSnapshots) ?? []
+        }.value
     }
 }

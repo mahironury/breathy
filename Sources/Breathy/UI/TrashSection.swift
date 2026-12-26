@@ -93,6 +93,12 @@ private struct PermissionCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let hint = SystemLinks.limitedAccessHint() {
+                Text(hint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button("Ayarları Aç") { SystemLinks.openFullDiskAccess() }
                 Button("Breathy'yi Göster") { SystemLinks.revealApp() }

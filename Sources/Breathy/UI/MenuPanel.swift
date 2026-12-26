@@ -213,7 +213,7 @@ struct OldCopyRow: View {
     let trash: () -> Void
 
     private var shortPath: String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let home = UserHome.path
         let folder = (copy.path as NSString).deletingLastPathComponent
         return folder.hasPrefix(home) ? "~" + folder.dropFirst(home.count) : folder
     }

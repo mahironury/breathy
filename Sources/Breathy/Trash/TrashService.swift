@@ -32,7 +32,7 @@ struct TrashService: Sendable {
     let iCloudTrash: URL?
 
     static let user: TrashService = {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = UserHome.url
         return TrashService(
             localTrash: home.appending(path: ".Trash", directoryHint: .isDirectory),
             iCloudTrash: home.appending(

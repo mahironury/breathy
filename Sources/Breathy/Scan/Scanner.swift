@@ -50,6 +50,8 @@ struct ScanEnvironment: Sendable {
     var screenshotFolder: URL
     /// Kullanıcının seçtiği kullanım alanları; seçilmeyenlerin kuralları atlanır.
     var areas: Set<UsageArea> = Set(UsageArea.allCases)
+    /// macOS'un izin vermediği klasörlerin adları (bkz. DiskAccess).
+    var blockedFolders: @Sendable (_ home: URL) -> [String] = { DiskAccess.blocked(home: $0) }
 }
 
 /// Tek seferlik disk taraması. Senkron çalışır; `Task.detached(priority: .background)` içinde çağrılır,
@@ -98,6 +100,9 @@ struct Scanner: Sendable {
         try ctx.phase("Kritik dosyalar denetleniyor")
         findings = try markCritical(findings, ctx)
 
+        // En sonda: tarama sırasında izin penceresi çıktıysa kullanıcının yanıtı da görülmüş olur.
+        let blocked = env.blockedFolders(env.home)
+
         ctx.finish()
         findings.sort { $0.bytes > $1.bytes }
         return ScanResult(
@@ -106,7 +111,8 @@ struct Scanner: Sendable {
             filesVisited: ctx.progress.filesVisited,
             findings: findings,
             iCloud: iCloud,
-            folderSizes: ctx.folderSizes.filter { $0.value >= limits.folderSizeMinBytes }
+            folderSizes: ctx.folderSizes.filter { $0.value >= limits.folderSizeMinBytes },
+            blockedFolders: blocked.isEmpty ? nil : blocked
         )
     }
 
@@ -137,7 +143,11 @@ struct Scanner: Sendable {
     }
 
     /// Boyut ve içindeki en yeni dosyanın tarihi (önbellek gerçekten kullanılıyor mu?).
-    func measureWithNewest(_ url: URL, _ ctx: ScanContext) throws -> (bytes: Int64, newest: Date?) {
+    /// `includingFolders`: klasörlerin tarihine de bakılır. İndirilip açılan paketlerdeki dosyalar eski
+    /// tarihlerini korur; yeni geldiklerini sadece içine konuldukları klasörün tarihi gösterir.
+    func measureWithNewest(
+        _ url: URL, _ ctx: ScanContext, includingFolders: Bool = false
+    ) throws -> (bytes: Int64, newest: Date?) {
         let keys: [URLResourceKey] = Self.sizeKeys + [.contentModificationDateKey]
         let keySet = Set(keys)
         guard let v = try? url.resourceValues(forKeys: keySet), v.isSymbolicLink != true else { return (0, nil) }
@@ -148,11 +158,14 @@ struct Scanner: Sendable {
             at: url, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }
         ) else { return (0, nil) }
         var total: Int64 = 0
-        var newest: Date?
+        var newest: Date? = includingFolders ? v.contentModificationDate : nil
         while let child = e.nextObject() as? URL {
             try ctx.visit(child)
-            guard let cv = try? child.resourceValues(forKeys: keySet),
-                  cv.isDirectory != true, cv.isSymbolicLink != true else { continue }
+            guard let cv = try? child.resourceValues(forKeys: keySet), cv.isSymbolicLink != true else { continue }
+            if cv.isDirectory == true {
+                if includingFolders, let date = cv.contentModificationDate, date > (newest ?? .distantPast) { newest = date }
+                continue
+            }
             total += Int64(cv.totalFileAllocatedSize ?? cv.fileAllocatedSize ?? 0)
             if let date = cv.contentModificationDate, date > (newest ?? .distantPast) { newest = date }
         }
@@ -193,7 +206,8 @@ struct Scanner: Sendable {
     ) -> Finding? {
         // Kullanıcının seçmediği alanların bulguları üretilmez (kuralların çoğu zaten ölçmeden atlar).
         if let required = areas ?? category.area.map({ [$0] }), required.isDisjoint(with: env.areas) { return nil }
-        if risk != .info, !PathGuard.canDelete(url, home: env.home, appDirs: env.applicationDirs) { return nil }
+        if risk != .info, !PathGuard.canDelete(url, home: env.home, appDirs: env.applicationDirs)
+            || PathGuard.diskRefusal(url, home: env.home, appDirs: env.applicationDirs) != nil { return nil }
         let finding = Finding(
             path: url.path, category: category, risk: risk, bytes: bytes,
             lastUsed: lastUsed, suggested: suggested && risk != .info, note: note, inUseBy: inUseBy,

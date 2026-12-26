@@ -184,6 +184,15 @@ enum OldCopies {
         return out.sorted { $0.path < $1.path }
     }
 
+    /// Taşımadan hemen önce: bu yolda (kısa yol olmadan) hâlâ aynı sürümdeki Breathy uygulaması mı duruyor?
+    static func isStill(_ copy: OldCopy, bundleID: String) -> Bool {
+        let url = URL(fileURLWithPath: copy.path)
+        guard url.pathExtension.lowercased() == "app", url.resolvingSymlinksInPath().path == copy.path,
+              let info = NSDictionary(contentsOf: url.appending(path: "Contents/Info.plist")) else { return false }
+        return info["CFBundleIdentifier"] as? String == bundleID
+            && info["CFBundleShortVersionString"] as? String == copy.version
+    }
+
     /// Kaynak klasöründeki derleme çıktısı mı (geliştirici Mac'i)? Üst klasörlerden birinde Package.swift.
     static func isDevBuild(_ path: String) -> Bool {
         var dir = (path as NSString).deletingLastPathComponent

@@ -14,7 +14,7 @@ struct DiskSnapshot: Sendable, Equatable {
 
 enum DiskStatus {
     /// Tek bir sistem çağrısı; maliyeti yok denecek kadar az.
-    static func read(at url: URL = URL(fileURLWithPath: NSHomeDirectory())) -> DiskSnapshot? {
+    static func read(at url: URL = UserHome.url) -> DiskSnapshot? {
         let keys: Set<URLResourceKey> = [
             .volumeTotalCapacityKey,
             .volumeAvailableCapacityForImportantUsageKey,

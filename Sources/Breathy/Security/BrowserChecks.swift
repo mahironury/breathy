@@ -127,4 +127,43 @@ enum BrowserChecks {
                                                passed: !findings.contains { $0.severity == .critical },
                                                note: "\(all.count) eklenti"))
     }
+
+    // MARK: - Eski kalmış tarayıcılar
+
+    /// Kendi güncelleyicisi olan tarayıcılar. Safari yok: macOS ile güncellenir (bkz. UpdateChecks).
+    static let appIDs = [
+        "com.google.Chrome", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.Browser",
+        "com.operasoftware.Opera", "com.operasoftware.OperaGX", "com.operasoftware.OperaAir", "com.vivaldi.Vivaldi",
+        "company.thebrowser.Browser", "company.thebrowser.dia", "com.duckduckgo.macos.browser",
+        "org.torproject.torbrowser", "com.openai.atlas", "ai.perplexity.comet",
+    ]
+    /// Tarayıcılar güvenlik düzeltmelerini birkaç haftada bir alır; bundan yaşlı kopya geride kalmıştır.
+    static let oldDays = 60
+
+    /// Kurulu kopyanın yaşına, geliştiricinin imzasındaki zaman damgasından bakar. Ağa çıkılmaz; en yeni
+    /// sürümün hangisi olduğu bilinmez, bu yüzden yalnızca yaş söylenir.
+    static func ageFindings(_ env: SecurityEnvironment) -> (findings: [SecurityFinding], summary: SecurityCheckSummary) {
+        var findings: [SecurityFinding] = []
+        var dated = 0
+        for id in appIDs {
+            guard let url = env.locateApp(id), let signed = env.signature(url).signedAt else { continue }
+            dated += 1
+            let days = Int(env.now().timeIntervalSince(signed) / 86_400)
+            guard days > oldDays else { continue }
+            let name = url.deletingPathExtension().lastPathComponent
+            let info = (try? Data(contentsOf: url.appending(path: "Contents/Info.plist")))
+                .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+            let version = (info?["CFBundleShortVersionString"] as? String).map { "Kurulu sürüm: \($0). " } ?? ""
+            let day = signed.formatted(.dateTime.day().month(.wide).year().locale(Locale(identifier: "tr_TR")))
+            findings.append(SecurityFinding(
+                // Güncellenip yeniden eskirse "Yok say" denmiş olsa bile yeniden görünür.
+                id: "old-browser-\(id)-\(Int(signed.timeIntervalSince1970))", area: .browser, severity: .warning,
+                title: "\(name) \(days) günlük bir sürüm",
+                detail: version + "Geliştiricisi bu kopyayı \(day) tarihinde imzalamış. Tarayıcılar güvenlik düzeltmelerini birkaç haftada bir alır.",
+                advice: "\(name) uygulamasını aç ve menüsünden Hakkında bölümüne bak; yeni sürüm varsa oradan iner. Artık kullanmıyorsan uygulamayı kaldır. Breathy internete sormaz, yalnızca kopyanın yaşına bakar.",
+                path: url.path, action: .revealInFinder))
+        }
+        let note = dated == 0 ? "Safari macOS ile güncellenir" : findings.isEmpty ? "\(dated) tarayıcı" : "\(findings.count) eski sürüm"
+        return (findings, SecurityCheckSummary(area: .browser, name: "Tarayıcı sürümleri", passed: findings.isEmpty, note: note))
+    }
 }

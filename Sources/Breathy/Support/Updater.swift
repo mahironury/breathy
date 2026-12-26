@@ -21,6 +21,8 @@ enum UpdateError: LocalizedError, Equatable {
     case untrustedSource
     /// İndirilen paketin özeti GitHub'daki kayıtla tutmuyor (yolda değiştirilmiş ya da bozuk).
     case checksumMismatch
+    /// GitHub'daki kayıtta özet yok: paket karşılaştırılamaz.
+    case checksumMissing
     case unzipFailed
     case appNotFound
     /// İndirilen uygulama bu kopyayla aynı sertifikayla imzalı değil.
@@ -37,6 +39,7 @@ enum UpdateError: LocalizedError, Equatable {
         case .notFinal: "Bu sürüm henüz son hâlinde yayınlanmamış"
         case .untrustedSource: "Paket beklenmeyen bir adresten geliyor; kurulmadı"
         case .checksumMismatch: "İndirilen paketin özeti GitHub'daki kayıtla tutmuyor; kurulmadı"
+        case .checksumMissing: "GitHub'da bu paketin özeti yok; kurulmadı"
         case .unzipFailed: "Paket açılamadı"
         case .appNotFound: "Pakette Breathy.app bulunamadı"
         case .signatureMismatch: "İndirilen uygulamanın imzası tutmuyor; kurulmadı"
@@ -50,7 +53,8 @@ enum UpdateError: LocalizedError, Equatable {
 /// Hafif güncelleyici: günde bir kez GitHub'daki son sürüme bakar. Kullanıcı "Güncelle"ye basınca
 /// paketi indirir ve üç kez denetler: adres bu deponun sürüm sayfası mı, dosyanın SHA-256 özeti
 /// GitHub'daki kayıtla aynı mı, içindeki uygulama bu kopyayla aynı sertifikayla imzalı mı.
-/// Biri bile tutmazsa kurulmaz. İmza aynı olduğu için Tam Disk Erişimi izni korunur.
+/// Biri bile tutmazsa kurulmaz. Paket diske yazılmadan bellekte denetlenir ve bellekten açılır
+/// (bkz. UpdatePackage); arada değiştirilebilecek bir dosya yoktur. İmza aynı olduğu için Tam Disk Erişimi izni korunur.
 /// Ağ isteği sadece api.github.com ve indirme.
 enum Updater {
     /// Info.plist → BreathyUpdateRepo, örn. "kullanici/breathy". Boşsa güncelleme denetimi kapalı.
@@ -117,9 +121,8 @@ enum Updater {
                            zipURL: zip.browser_download_url, sha256: sha256)
     }
 
-    static func sha256(of file: URL) throws -> String {
-        let data = try Data(contentsOf: file, options: .mappedIfSafe)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    static func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     static func latestRelease() async throws -> ReleaseInfo {
@@ -138,60 +141,55 @@ enum Updater {
 
     /// İndirir, doğrular ve çalışan uygulamanın yerine koyar. Başarılıysa yeniden başlatmak çağırana kalır.
     static func install(_ release: ReleaseInfo) async throws {
-        let current = Bundle.main.bundleURL
+        guard let expected = release.sha256 else { throw UpdateError.checksumMissing }
+        guard let requirement = ownRequirement() else { throw UpdateError.unsignedCurrentApp }
+        let (package, response) = try await URLSession.shared.data(from: release.zipURL)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        guard sha256(package) == expected else { throw UpdateError.checksumMismatch }
+        try install(package, over: Bundle.main.bundleURL, requirement: requirement, newerThan: currentVersion)
+    }
+
+    static func install(_ package: Data, over current: URL, requirement: SecRequirement, newerThan version: String,
+                        bundleID: String? = Bundle.main.bundleIdentifier) throws {
         let fm = FileManager.default
         // Uygulamayla aynı diskte geçici klasör: yer değiştirme tek adımda olsun.
         let work = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: current, create: true)
         defer { try? fm.removeItem(at: work) }
+        let newApp = try prepare(package, in: work, requirement: requirement, newerThan: version, bundleID: bundleID)
+        try swap(current, with: newApp, requirement: requirement, work: work)
+    }
 
-        let (downloaded, response) = try await URLSession.shared.download(from: release.zipURL)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        let zip = work.appending(path: "update.zip")
-        try fm.moveItem(at: downloaded, to: zip)
-        if let expected = release.sha256 {
-            guard try sha256(of: zip) == expected else { throw UpdateError.checksumMismatch }
-        }
-
-        let newApp = try prepare(zip: zip, in: work, requireNewerThan: currentVersion)
+    /// Yeni kopyayı yerine koyar ve yerinde bir kez daha denetler. Denetimle yer değiştirme arasında
+    /// dokunulmuşsa eski kopya geri konur ve hata verilir; uygulama yeniden başlatılmaz.
+    static func swap(_ current: URL, with newApp: URL, requirement: SecRequirement, work: URL) throws {
+        let fm = FileManager.default
+        let previous = work.appending(path: "onceki.app", directoryHint: .isDirectory)
         do {
+            try fm.copyItem(at: current, to: previous)
             _ = try fm.replaceItemAt(current, withItemAt: newApp)
         } catch {
             throw UpdateError.cannotReplace
         }
-    }
-
-    /// Paketi açar, içindeki Breathy.app'i bulur, imzasını ve sürümünü denetler.
-    static func prepare(zip: URL, in work: URL, requireNewerThan current: String?) throws -> URL {
-        let unzipped = work.appending(path: "unzipped", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: unzipped, withIntermediateDirectories: true)
-        guard run("/usr/bin/ditto", ["-x", "-k", zip.path, unzipped.path]) else { throw UpdateError.unzipFailed }
-        guard let app = findApp(in: unzipped) else { throw UpdateError.appNotFound }
-        // İnternetten gelmiş gibi işaretlenmişse ilk açılışta macOS yeniden "Yine de Aç" ister.
-        _ = run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", app.path])
-
-        guard let requirement = ownRequirement() else { throw UpdateError.unsignedCurrentApp }
-        guard isSigned(app, satisfying: requirement) else { throw UpdateError.signatureMismatch }
-
-        let info = Bundle(url: app)?.infoDictionary
-        guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier else {
+        guard isSigned(current, satisfying: requirement, strict: false) else {
+            if isSigned(previous, satisfying: requirement, strict: false) {
+                _ = try? fm.replaceItemAt(current, withItemAt: previous)
+            }
             throw UpdateError.signatureMismatch
         }
+    }
+
+    /// Paketi açar, içindeki Breathy.app'in imzasını, kimliğini ve (istenirse) sürümünü denetler.
+    static func prepare(_ package: Data, in work: URL, requirement: SecRequirement, newerThan current: String?,
+                        bundleID: String? = Bundle.main.bundleIdentifier) throws -> URL {
+        let app = try UpdatePackage.extractApp(from: package, into: work)
+        guard isSigned(app, satisfying: requirement) else { throw UpdateError.signatureMismatch }
+        let info = Bundle(url: app)?.infoDictionary
+        guard info?["CFBundleIdentifier"] as? String == bundleID else { throw UpdateError.signatureMismatch }
         if let current {
             let version = info?["CFBundleShortVersionString"] as? String ?? "0"
             guard isNewer(version, than: current) else { throw UpdateError.notNewer }
         }
         return app
-    }
-
-    static func findApp(in folder: URL) -> URL? {
-        let fm = FileManager.default
-        let level1 = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        if let app = level1.first(where: { $0.lastPathComponent == "Breathy.app" }) { return app }
-        for dir in level1 where dir.pathExtension.isEmpty {
-            let level2 = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-            if let app = level2.first(where: { $0.lastPathComponent == "Breathy.app" }) { return app }
-        }
-        return nil
     }
 
     // MARK: - İmza
@@ -206,30 +204,25 @@ enum Updater {
         var requirement: SecRequirement?
         guard SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess,
               let requirement else { return nil }
-        var text: CFString?
-        SecRequirementCopyString(requirement, [], &text)
-        guard let text = text as String?, text.contains("certificate leaf") else { return nil }
+        guard text(of: requirement)?.contains("certificate leaf") == true else { return nil }
         return requirement
     }
 
-    static func isSigned(_ app: URL, satisfying requirement: SecRequirement) -> Bool {
+    static func text(of requirement: SecRequirement) -> String? {
+        var text: CFString?
+        guard SecRequirementCopyString(requirement, [], &text) == errSecSuccess else { return nil }
+        return text as String?
+    }
+
+    /// `strict`: pakette imza dışında bırakılmış ek bilgi de olamaz. Kurulu kopyada kapalı: Finder'ın
+    /// klasöre eklediği etiket gibi bilgiler imzayı bozmaz.
+    static func isSigned(_ app: URL, satisfying requirement: SecRequirement, strict: Bool = true) -> Bool {
         var staticCode: SecStaticCode?
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &staticCode) == errSecSuccess, let staticCode else {
             return false
         }
-        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
+        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode
+            | (strict ? kSecCSStrictValidate : 0))
         return SecStaticCodeCheckValidity(staticCode, flags, requirement) == errSecSuccess
-    }
-
-    @discardableResult
-    private static func run(_ tool: String, _ arguments: [String]) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = arguments
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return false }
-        process.waitUntilExit()
-        return process.terminationStatus == 0
     }
 }

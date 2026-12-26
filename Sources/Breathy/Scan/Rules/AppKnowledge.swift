@@ -24,13 +24,18 @@ struct AppKnowledge: Sendable {
     var excludedRoots: [String] = []
     /// Bulguların kategorisi ve hangi kullanım alanlarında taranacağı.
     var category: ScanCategory = .devTools
-    var areas: Set<UsageArea>
+    /// nil: kullanım alanından bağımsız, herkes için taranır (Slack, Discord…).
+    var areas: Set<UsageArea>?
     let cleanable: [Part]
     /// Geçmiş (veri klasörüne göre). Breathy bunlara dokunmaz; notlarda adı geçer.
     let history: [String]
     /// true: uygulama klasörünün toplamı ayrıca "Büyük uygulama verileri"nde gösterilmez
     /// (bulgular zaten neyin yer kapladığını söylüyor, ör. kurulu oyunlar).
     var replacesAppDataInfo = false
+
+    func isScanned(in selected: Set<UsageArea>) -> Bool {
+        areas.map { !$0.isDisjoint(with: selected) } ?? true
+    }
 
     /// `rel` (ev klasörüne göre) bu aracın veri klasörlerinden biri mi?
     func isRoot(_ rel: String) -> Bool {
@@ -53,6 +58,16 @@ extension Scanner {
         .init(path: "Code Cache", risk: .safe, note: "Kod önbelleği — yeniden oluşur"),
         .init(path: "GPUCache", risk: .safe, note: "Grafik önbelleği — yeniden oluşur"),
     ]
+    /// Slack, Discord gibi masaüstü uygulamalarının (Electron) tarayıcı önbellekleri. Aynı klasördeki
+    /// "Service Worker", "IndexedDB" ve "Local Storage" oturum ve çevrimdışı veri tutabilir: listede yok.
+    static let desktopAppCaches: [AppKnowledge.Part] = desktopAppCaches(in: "")
+    static func desktopAppCaches(in folder: String) -> [AppKnowledge.Part] {
+        ["Cache", "Code Cache", "GPUCache"].map {
+            .init(path: folder + $0, risk: .safe, note: "Uygulama önbelleği — yeniden oluşur")
+        }
+    }
+    static let desktopAppData = ["Service Worker", "IndexedDB", "Local Storage"]
+
     static let editorHistory = ["User/History", "User/workspaceStorage", "User/globalStorage"]
 
     /// Bilinen uygulamalar. Yeni bir uygulama eklemek için bir satır yeter.
@@ -100,12 +115,25 @@ extension Scanner {
             history: ["userdata", "config"],
             replacesAppDataInfo: true
         ),
+        // Herkesin kullandığı masaüstü uygulamaları: önbellekleri ~/Library/Caches yerine kendi veri
+        // klasörlerinde durur. Sadece düzeni bilinen uygulamalar; 14 gün kuralı bunlara da uygulanır.
+        AppKnowledge(name: "Slack", owners: ["com.tinyspeck.slackmacgap"],
+                     roots: ["Library/Application Support/Slack",
+                             "Library/Containers/com.tinyspeck.slackmacgap/Data/Library/Application Support/Slack"],
+                     category: .caches, areas: nil, cleanable: desktopAppCaches, history: desktopAppData),
+        AppKnowledge(name: "Discord", owners: ["com.hnc.discord"], roots: ["Library/Application Support/discord"],
+                     category: .caches, areas: nil, cleanable: desktopAppCaches, history: desktopAppData),
+        AppKnowledge(name: "Notion", owners: ["notion.id"], roots: ["Library/Application Support/Notion"],
+                     category: .caches, areas: nil,
+                     cleanable: desktopAppCaches + desktopAppCaches(in: "Partitions/notion/"), history: desktopAppData),
+        AppKnowledge(name: "Obsidian", owners: ["md.obsidian"], roots: ["Library/Application Support/obsidian"],
+                     category: .caches, areas: nil, cleanable: desktopAppCaches, history: desktopAppData),
     ]
 
     func knownAppData(_ ctx: ScanContext) throws -> [Finding] {
         let fm = FileManager.default
         var out: [Finding] = []
-        for tool in Self.appKnowledge where !tool.cleanable.isEmpty && !tool.areas.isDisjoint(with: env.areas) {
+        for tool in Self.appKnowledge where !tool.cleanable.isEmpty && tool.isScanned(in: env.areas) {
             let owner = Self.runningApp(matching: tool.owners, in: env.runningApps)
             for root in resolveRoots(of: tool) {
                 for part in tool.cleanable {
@@ -118,6 +146,10 @@ extension Scanner {
                     for item in items {
                         try ctx.checkpoint(item)
                         ctx.setFolder(item)
+                        if tool.category == .caches {
+                            if let f = try appFolderCache(item, of: tool, owner: owner, ctx) { out.append(f) }
+                            continue
+                        }
                         let bytes = try measure(item, ctx)
                         guard bytes >= limits.minItemBytes else { continue }
                         let modified = try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
@@ -132,6 +164,18 @@ extension Scanner {
             }
         }
         return out
+    }
+
+    /// Sıradan bir uygulamanın veri klasöründeki önbellek: ~/Library/Caches'tekilerle aynı kural geçerli,
+    /// yakın zamanda kullanılmışsa listelenir ama işaretlenmez.
+    private func appFolderCache(_ url: URL, of tool: AppKnowledge, owner: String?, _ ctx: ScanContext) throws -> Finding? {
+        let measured = try measureWithNewest(url, ctx)
+        guard measured.bytes >= limits.minItemBytes else { return nil }
+        let advice = cacheSuggestion(name: tool.name.lowercased(), newest: measured.newest)
+        var finding = makeFinding(url, tool.category, .safe, bytes: measured.bytes, suggested: advice.suggested,
+                                  lastUsed: measured.newest, note: advice.note, inUseBy: owner, ctx: ctx)
+        finding?.label = "\(tool.name): \(url.lastPathComponent)"  // tek başına "Cache" bir şey anlatmaz
+        return finding
     }
 
     /// Bir aracın gerçekte var olan veri klasörleri ("*" açılır).

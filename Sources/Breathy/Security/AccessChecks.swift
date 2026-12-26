@@ -181,7 +181,14 @@ enum AccessChecks {
             }
             summaries.append(SecurityCheckSummary(area: .protections, name: "Yapılandırma profilleri", passed: none, note: nil))
         }
-        if let hooks = gitHooksPath(env) {
+        if let hooks = gitHooksPath(env), let launch = hiddenHookLaunch(hooks, env) {
+            findings.append(SecurityFinding(
+                id: "githooks-run-" + (launch.file.path + launch.line).stableHash, area: .protections, severity: .critical,
+                title: "Git kancaları gizlice bir program başlatıyor",
+                detail: "\(launch.reason)\nDosya: \(shortPath(launch.file.path, home: env.home.path))\nSatır: \(SecretMask.command(launch.line))\n~/.gitconfig: core.hooksPath = \(hooks)",
+                advice: "Bunu sen ayarlamadıysan Mac'i internetten ayır ve buradaki diğer bulgulara bak; bu, geliştiricileri hedef alan bir casus yazılımın yöntemi. Şifrelerini ve anahtarlarını başka bir cihazdan yenile. Kesin temizlik için Mac'i silip yeni kurmak gerekir.",
+                path: launch.file.path, action: .revealInFinder))
+        } else if let hooks = gitHooksPath(env) {
             findings.append(SecurityFinding(
                 id: "githooks-" + hooks, area: .protections, severity: .warning,
                 title: "Git kancaları ortak bir klasöre yönlendirilmiş",
@@ -255,6 +262,33 @@ enum AccessChecks {
             servers.append("otomatik ayar " + (values["ProxyAutoConfigURLString"] ?? "?"))
         }
         return servers
+    }
+
+    /// Ortak kanca klasöründeki betiklerde, gizlice program başlatan ya da tehlikeli bir komut çalıştıran
+    /// ilk satır. Betikler yalnızca okunur.
+    static func hiddenHookLaunch(_ hooksPath: String, _ env: SecurityEnvironment) -> (file: URL, line: String, reason: String)? {
+        var path = hooksPath.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        if path.hasPrefix("~/") { path = env.home.path + path.dropFirst(1) }
+        guard path.hasPrefix("/") else { return nil }
+        let folder = URL(fileURLWithPath: path)
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []).filter { !$0.hasSuffix(".sample") }
+        for name in names.sorted().prefix(60) {
+            let file = folder.appending(path: name).resolvingSymlinksInPath()
+            let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values?.isRegularFile == true, (values?.fileSize ?? .max) <= 262_144,
+                  let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            for raw in text.split(separator: "\n") {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+                if CommandChecks.hiddenLibraryLaunch(line) != nil {
+                    return (file, line, "Her git işleminde (commit, checkout…) ~/Library içindeki bir program arka planda başlatılıyor.")
+                }
+                if let verdict = CommandAnalysis.analyze(line), verdict.severity == .critical {
+                    return (file, line, verdict.reason)
+                }
+            }
+        }
+        return nil
     }
 
     /// ~/.gitconfig'te core.hooksPath (git'i çalıştırmadan okunur; Komut Satırı Araçları yoksa

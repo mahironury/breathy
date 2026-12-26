@@ -93,6 +93,17 @@ extension Scanner {
         return (true, "\(days) gündür kullanılmıyor — gerektiğinde yeniden oluşur")
     }
 
+    /// ~/.cache önerisi: komut satırı araçlarının önbelleği son `cacheFreshDays` gün içinde değiştiyse
+    /// kullanılıyordur. Okuma tarihi güvenilir olmadığı için "kullanılmıyor" değil "değişmedi" denir.
+    func toolCacheSuggestion(newest: Date?) -> (suggested: Bool, note: String) {
+        guard let newest else { return (true, "Komut satırı aracının önbelleği — gerektiğinde yeniden oluşur") }
+        let days = Int(daysSince(newest))
+        if daysSince(newest) < limits.cacheFreshDays {
+            return (false, "\(days <= 0 ? "Bugün" : "\(days) gün önce") kullanıldı — silersen araç yeniden oluşturur ya da indirir")
+        }
+        return (true, "\(days) gündür değişmedi — gerektiğinde yeniden oluşur ya da indirilir")
+    }
+
     /// ~/.cache altında büyük yapay zekâ modelleri: silinirse yeniden indirmek gerekir.
     static let modelCacheNames: Set<String> = ["huggingface", "torch", "lm-studio", "whisper", "ollama"]
 
@@ -158,8 +169,9 @@ extension Scanner {
                 // Uygulama önbelleklerinde içindeki en yeni dosyanın tarihine de bakılır (kullanılıyor mu?).
                 let isAppCache = category == .caches
                 let isModelCache = rule.path == ".cache" && Self.modelCacheNames.contains(lower)
-                let measured: (bytes: Int64, newest: Date?) = isAppCache || isModelCache
-                    ? try measureWithNewest(target, ctx) : (try measure(target, ctx), nil)
+                let isToolCache = rule.path == ".cache" && !isModelCache
+                let measured: (bytes: Int64, newest: Date?) = isAppCache || isModelCache || isToolCache
+                    ? try measureWithNewest(target, ctx, includingFolders: isToolCache) : (try measure(target, ctx), nil)
                 let bytes = measured.bytes
                 ctx.addSize(rule.path, bytes)
                 let isInfo = rule.risk == .info
@@ -172,9 +184,15 @@ extension Scanner {
                     suggested = advice.suggested
                     note = advice.note
                     lastUsed = measured.newest
+                } else if isToolCache {
+                    let advice = toolCacheSuggestion(newest: measured.newest)
+                    suggested = advice.suggested
+                    note = advice.note
+                    lastUsed = measured.newest
                 }
                 let inUse: String? = switch category {
-                case .caches, .devCaches: runningOwner(ofCache: lower)
+                case .caches, .devCaches:
+                    runningOwner(ofCache: lower) ?? (rule.path == ".cache" ? LiveSocket.owner(in: target) : nil)
                 case .mediaCaches: Self.mediaCacheOwner(of: target.path, runningApps: env.runningApps)
                 default: nil
                 }

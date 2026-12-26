@@ -135,7 +135,7 @@ private struct CategorySidebar: View {
 private struct IgnoredSheet: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
-    private var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
+    private var home: String { UserHome.path }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

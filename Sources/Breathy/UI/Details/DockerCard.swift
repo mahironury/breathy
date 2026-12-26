@@ -15,7 +15,7 @@ struct DockerCard: View {
                     Text("Docker'a soruluyor…").foregroundStyle(.secondary)
                 }
             case .notInstalled:
-                Label("Docker komutu bulunamadı.", systemImage: "questionmark.circle").foregroundStyle(.secondary)
+                Label("Docker bulunamadı.", systemImage: "questionmark.circle").foregroundStyle(.secondary)
             case .notRunning:
                 HStack {
                     Label("Docker Desktop kapalı. İçindekileri görmek ve temizlemek için aç.", systemImage: "moon.zzz")

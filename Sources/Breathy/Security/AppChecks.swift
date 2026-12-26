@@ -69,6 +69,7 @@ enum AppChecks {
         var severity: SecuritySeverity?
         var lines: [String] = []
         var title: String?
+        var launcher = false
         if !extras.isEmpty {
             severity = .critical
             lines.append("Uygulamanın içine sonradan program eklenmiş: " + extras.joined(separator: ", ") + ".")
@@ -81,8 +82,12 @@ enum AppChecks {
             let mainSignature = main.map(env.signature)
             if extras.isEmpty, let mainSignature, mainSignature.isTrusted,
                let main, !main.path.hasPrefix(app.path + "/") {
-                severity = .warning
-                title = "\(name): paket imzası tutmuyor"
+                // Komut satırı araçlarının bağlantı yardımcıları (ör. Claude Code URL Handler): paket yalnızca
+                // Info.plist ve imzalı programa giden kısa yoldan oluşur. Hedef bir betik yorumlayıcısıysa
+                // (bash, python…) ya da pakette başka bir şey varsa uyarı kalır.
+                launcher = isBareLauncher(app, executable: executable) && !isInterpreter(main)
+                severity = launcher ? .info : .warning
+                title = launcher ? "\(name): imzalı bir programa kısa yol" : "\(name): paket imzası tutmuyor"
                 lines.append("Paket imzası tutmuyor ama içindeki program başka bir yerdeki imzalı programa kısa yol (\(shortPath(main.path, home: home)), \(mainSignature.description)).")
             } else {
                 severity = .critical
@@ -105,11 +110,35 @@ enum AppChecks {
             severity: severity,
             title: title ?? (severity == .critical ? "\(name) değiştirilmiş olabilir" : "\(name) imzasız"),
             detail: lines.joined(separator: "\n"),
-            advice: severity == .critical
+            advice: launcher
+                ? "Komut satırı araçları, tarayıcıdaki bağlantıları kendilerine yönlendirmek için böyle küçük bir paket kurar; paketin içinde bu kısa yoldan başka bir şey yok ve gösterdiği program imzalı. Programı tanıyorsan olağan; \"Yok say\" ile gizle. Tanımıyorsan paketi Çöp'e taşı."
+                : severity == .critical
                 ? "Bu uygulamayı açma. Mac'i internetten ayır, uygulamayı Çöp'e taşı ve yalnızca üreticinin resmi sitesinden yeniden indir. Bu uygulamaya son günlerde şifre, kurtarma kodu ya da gizli bir bilgi girdiysen o bilgiyi hemen başka bir cihazdan geçersiz kıl."
                 : "Açık kaynaklı ya da kendi derlediğin bir uygulamaysa olağan; \"Yok say\" ile gizle. Nereden geldiğini bilmiyorsan Çöp'e taşı.",
             path: app.path,
             action: .revealInFinder)
+    }
+
+    /// Paket yalnızca Info.plist'ten (ve isteğe bağlı PkgInfo'dan) ve ana programın kısa yolundan mı oluşuyor?
+    static func isBareLauncher(_ app: URL, executable: String?) -> Bool {
+        guard let executable else { return false }
+        let allowed: Set<String> = ["Contents", "Contents/Info.plist", "Contents/PkgInfo", "Contents/MacOS",
+                                    "Contents/MacOS/\(executable)"]
+        guard let items = FileManager.default.enumerator(atPath: app.path) else { return false }
+        var sawExecutable = false
+        while let item = items.nextObject() as? String {  // kısa yolların içine girmez
+            guard allowed.contains(item) else { return false }
+            if item == "Contents/MacOS/\(executable)" { sawExecutable = true }
+        }
+        let link = app.appending(path: "Contents/MacOS/\(executable)").path
+        return sawExecutable && (try? FileManager.default.destinationOfSymbolicLink(atPath: link)) != nil
+    }
+
+    /// Betik yorumlayıcısı mı (bash, python3.12, node…)? Kısa yol bunlara gidiyorsa ne çalıştırdığı belli değildir.
+    static func isInterpreter(_ program: URL) -> Bool {
+        let base = program.lastPathComponent.lowercased()
+            .replacingOccurrences(of: #"[\d.]+$"#, with: "", options: .regularExpression)
+        return StartupChecks.interpreters.contains(base)
     }
 
     static func isDirectory(_ url: URL) -> Bool {

@@ -114,7 +114,7 @@ enum CriticalData {
         guard let first = components.first else { return nil }
 
         // ~/Library/<Application Support|Containers|Caches|…>/<uygulama> ve ~/Library/<uygulama>
-        if first == "Library" {
+        if first.lowercased() == "library" {
             for component in components.dropFirst().prefix(2) {
                 if let kind = appKind(component) { return kind }
             }

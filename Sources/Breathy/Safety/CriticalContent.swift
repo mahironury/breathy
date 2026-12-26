@@ -27,7 +27,7 @@ enum CriticalContent {
     static func extractText(_ url: URL) -> String? {
         let ext = url.pathExtension.lowercased()
         if textExtensions.contains(ext) {
-            guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+            guard let handle = RegularFile.open(url) else { return nil }
             defer { try? handle.close() }
             guard let data = try? handle.read(upToCount: maxTextBytes) else { return nil }
             return String(decoding: data, as: UTF8.self)
@@ -95,7 +95,7 @@ enum CriticalContent {
     /// Zip arşivindeki dosyaların yolları ("Yedek/kasa.kdbx"). Arşiv açılmaz: sadece sonundaki
     /// içindekiler listesi okunur, büyük arşivlerde de bir anlık iştir. Okunamazsa nil.
     static func zipEntryNames(_ url: URL, maxEntries: Int = 100_000) -> [String]? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        guard let handle = RegularFile.open(url) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd(), size >= 22 else { return nil }
 
@@ -115,14 +115,15 @@ enum CriticalContent {
             let locator = eocd - 20
             guard locator >= 0, le32(tail, locator) == 0x0706_4B50 else { return nil }
             let record = le64(tail, locator + 8)
-            guard record + 56 <= size, (try? handle.seek(toOffset: record)) != nil,
+            guard size >= 56, record <= size - 56, (try? handle.seek(toOffset: record)) != nil,
                   let recordData = try? handle.read(upToCount: 56), recordData.count == 56 else { return nil }
             let bytes = [UInt8](recordData)
             guard le32(bytes, 0) == 0x0606_4B50 else { return nil }
             directorySize = le64(bytes, 40)
             directoryOffset = le64(bytes, 48)
         }
-        guard directorySize <= maxZipDirectoryBytes, directoryOffset + directorySize <= size,
+        // Toplamak yerine çıkarılır: dosyadaki sayılar uydurma ve çok büyük olabilir, toplam taşınca uygulama çökerdi.
+        guard directorySize <= min(maxZipDirectoryBytes, size), directoryOffset <= size - directorySize,
               (try? handle.seek(toOffset: directoryOffset)) != nil,
               let directoryData = try? handle.read(upToCount: Int(directorySize)) else { return nil }
 

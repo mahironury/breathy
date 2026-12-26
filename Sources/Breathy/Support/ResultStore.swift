@@ -1,11 +1,11 @@
 import Foundation
 
-/// Son tarama sonucunu saklar; panel açılınca anında gösterilir.
+/// Son tarama sonucunu saklar; panel açılınca anında gösterilir. Yalnızca göstermek içindir: dosyayı başka bir
+/// program değiştirmiş olabilir, bu yüzden silmeden önce yeni tarama gerekir (bkz. AppModel.scanIsStored).
 /// Konum: ~/Library/Application Support/Breathy/last-scan.json
 enum ResultStore {
     static var directory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "Breathy", directoryHint: .isDirectory)
+        UserHome.url.appending(path: "Library/Application Support/Breathy", directoryHint: .isDirectory)
     }
 
     static var fileURL: URL { directory.appending(path: "last-scan.json") }

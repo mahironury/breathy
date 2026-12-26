@@ -10,7 +10,7 @@ struct PermissionEntry: Hashable, Sendable, Codable {
     /// Paket kimliği (örn. "com.mitchellh.ghostty") ya da program yolu.
     let client: String
     let isPath: Bool
-    /// Sistem veritabanında mı (macOS 27'de bütün kayıtlar orada).
+    /// Sistem veritabanında mı (Tam Disk Erişimi, Erişilebilirlik, Ekran Kaydı gibi güçlü izinler orada).
     let systemWide: Bool
     let allowed: Bool
 }
@@ -33,8 +33,10 @@ enum PermissionLeftovers {
     static func userDatabase(home: URL) -> URL { home.appending(path: "Library/Application Support/com.apple.TCC/TCC.db") }
 
     /// Veritabanını salt okunur açıp izin satırlarını okur. Okunamazsa (Tam Disk Erişimi yok) nil.
+    /// Sistem veritabanı her Mac'te vardır: görünmüyorsa "boş" değil "okunamadı" demektir. Kullanıcınınki
+    /// ise macOS 27'den beri yalnızca macOS'un görebildiği bir yerdedir ve burada bulunmaz.
     static func readEntries(_ url: URL, systemWide: Bool) -> [PermissionEntry]? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard FileManager.default.fileExists(atPath: url.path) else { return systemWide ? nil : [] }
         var db: OpaquePointer?
         let uri = "file:" + url.path + "?mode=ro"
         guard sqlite3_open_v2(uri, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else {
@@ -59,8 +61,10 @@ enum PermissionLeftovers {
 
     struct Result: Sendable, Equatable {
         var leftovers: [PermissionLeftover]
-        /// İzin veritabanı okunabildi mi (okunamazsa Tam Disk Erişimi gerekir).
+        /// Sistemin izin veritabanı okunabildi mi (okunamazsa Tam Disk Erişimi gerekir).
         var readable: Bool
+        /// Kamera, mikrofon ve otomasyon gibi kullanıcıya özel izinler de görülebildi mi.
+        var perUserVisible = true
     }
 
     /// Kaldırılmış uygulamaların izinleri. `isInstalled`: paket kimliği bu Mac'te kurulu bir uygulamaya
@@ -70,8 +74,9 @@ enum PermissionLeftovers {
                      pathExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> Result {
         let system = readEntries(systemDatabase, systemWide: true)
         let user = readEntries(userDatabase(home: home), systemWide: false)
-        guard system != nil || user != nil else { return Result(leftovers: [], readable: false) }
-        let all = (system ?? []) + (user ?? [])
+        guard let system else { return Result(leftovers: [], readable: false) }
+        let perUserVisible = user != nil && FileManager.default.fileExists(atPath: userDatabase(home: home).path)
+        let all = system + (user ?? [])
         var byClient: [String: [PermissionEntry]] = [:]
         for entry in all where !isSystemClient(entry) {
             let missing = entry.isPath ? !pathExists(entry.client) : !isInstalled(entry.client)
@@ -79,7 +84,7 @@ enum PermissionLeftovers {
         }
         let leftovers = byClient.map { PermissionLeftover(client: $0.key, isPath: $0.value[0].isPath, entries: $0.value) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        return Result(leftovers: leftovers, readable: true)
+        return Result(leftovers: leftovers, readable: true, perUserVisible: perUserVisible)
     }
 
     /// macOS'un kendi bileşenleri (dokunulmaz) ve geçici kopyalar.

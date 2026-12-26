@@ -23,6 +23,20 @@ enum CommandAnalysis {
         pattern: #"\b(?:curl|wget)\b[^\n]*\|\s*(?:/usr/bin/)?osascript\b"#, options: [.caseInsensitive])
     private static let decodeAndRun = try! NSRegularExpression(
         pattern: #"\bbase64\s+(?:-d|-D|--decode)\b[^\n]*\|\s*"# + interpreter, options: [.caseInsensitive])
+    /// Boru kullanmadan, parantez içindeki komutun çıktısını çalıştıran biçimlerin başı:
+    /// `bash <(…`, `source <(…`, `. <(…`, `bash -c "$(…`, `eval "$(…`, `eval `…`.
+    /// Başka bir adın sonu (`kur.sh "$(curl …)"`) kabuk sayılmaz.
+    private static let runsOutputOf =
+        #"(?:(?<![\w.-])(?:(?:ba|z|k|da|fi)?sh|osascript|python3?|perl|ruby|source|eval)\s+(?:-\S+\s+(?:JavaScript\s+)?)*["']?(?:<\(|\$\(|`)|(?:^|[;&|({]\s*)\.\s+<\()\s*"#
+    private static let downloader = #"(?:(?:sudo|command|env)\s+)*(?:/usr/bin/|/opt/homebrew/bin/|/usr/local/bin/)?(?:curl|wget)\b"#
+    private static let fetchInline = try! NSRegularExpression(
+        pattern: runsOutputOf + downloader, options: [.caseInsensitive])
+    private static let fetchInlineToOsascript = try! NSRegularExpression(
+        pattern: #"(?<![\w.-])osascript\s+(?:-\S+\s+(?:JavaScript\s+)?)*["']?(?:<\(|\$\(|`)\s*"# + downloader, options: [.caseInsensitive])
+    /// Aynı biçimler, içinde base64 çözme varken. Parantez kapandıktan sonraki `base64 -d` sayılmaz
+    /// (`eval "$(ssh-agent)"; echo … | base64 -d > dosya` olağan bir komuttur).
+    private static let decodeInline = try! NSRegularExpression(
+        pattern: runsOutputOf + #"[^\n)]*\bbase64\s+(?:-d|-D|--decode)\b"#, options: [.caseInsensitive])
     private static let evalOfPrintedText = try! NSRegularExpression(
         pattern: #"\beval\s+["']?\$\(\s*(?:printf|echo)\b"#, options: [.caseInsensitive])
     private static let javascriptOsascript = try! NSRegularExpression(
@@ -41,7 +55,7 @@ enum CommandAnalysis {
         "brew.sh", "raw.githubusercontent.com/homebrew/", "sh.rustup.rs", "static.rust-lang.org",
         "astral.sh", "bun.sh", "deno.land", "get.pnpm.io", "install.python-poetry.org", "get.sdkman.io",
         "starship.rs", "claude.ai/install", "ollama.com/install", "raw.githubusercontent.com/nvm-sh/",
-        "raw.githubusercontent.com/ohmyzsh/", "fnm.vercel.app", "get.volta.sh", "mise.run",
+        "raw.githubusercontent.com/ohmyzsh/", "install.ohmyz.sh", "fnm.vercel.app", "get.volta.sh", "mise.run",
         "tailscale.com/install", "get.docker.com", "cursor.com/install", "opencode.ai/install",
         "install.determinate.systems", "nixos.org/nix/install", "pyenv.run", "sh.uv", "foundry.paradigm.xyz",
     ]
@@ -58,9 +72,9 @@ enum CommandAnalysis {
             parts.contains { regex.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }
         }
         let hidden = !layers.isEmpty
-        let downloads = matches(fetchAndRun)
-        let toOsascript = matches(fetchToOsascript) || (matches(javascriptOsascript) && !urls.isEmpty)
-        let decodesAndRuns = matches(decodeAndRun) || matches(evalOfPrintedText)
+        let downloads = matches(fetchAndRun) || matches(fetchInline)
+        let toOsascript = matches(fetchToOsascript) || matches(fetchInlineToOsascript) || (matches(javascriptOsascript) && !urls.isEmpty)
+        let decodesAndRuns = matches(decodeAndRun) || matches(decodeInline) || matches(evalOfPrintedText)
 
         if hidden && (downloads || toOsascript || decodesAndRuns) {
             return Verdict(severity: .critical,
@@ -234,9 +248,9 @@ enum CommandChecks {
                 lines.append("Zaman: " + date.formatted(.dateTime.day().month(.wide).year().hour().minute()
                     .locale(Locale(identifier: "tr_TR"))))
             }
-            lines.append("Komut: " + shorten(command, 180))
+            lines.append("Komut: " + SecretMask.command(command))
             if let decoded = hit.verdict.decoded {
-                lines.append("Gizlenmiş kısım: " + shorten(decoded.replacingOccurrences(of: "\n", with: " "), 180).defanged)
+                lines.append("Gizlenmiş kısım: " + SecretMask.command(decoded.replacingOccurrences(of: "\n", with: " ")).defanged)
             }
             let hosts = hit.verdict.urls.compactMap(CommandAnalysis.host).uniqued()
             if !hosts.isEmpty { lines.append("Adresler: " + hosts.map(\.defanged).joined(separator: ", ")) }
@@ -269,6 +283,24 @@ enum CommandChecks {
         pattern: #"\b(?:nohup|launchctl\s+(?:load|bootstrap|submit)|osascript)\b|(?:^|[;&|]\s*)(?:/private)?/tmp/\S+"#,
         options: [.caseInsensitive])
 
+    /// Tek `&` ile (ya da nohup/disown ile) arka plana atma. `&&`, `2>&1` ve `&>` sayılmaz.
+    private static let toBackground = try! NSRegularExpression(
+        pattern: #"(?<![&><|])&(?=\s|$|[);]|disown)|\b(?:nohup|disown)\b"#, options: [.caseInsensitive])
+    private static let userLibraryPath = try! NSRegularExpression(
+        pattern: #"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s"']+)["']?/Library/[^"'\n;&|]+"#)
+    private static let appleLookalikePath = try! NSRegularExpression(
+        pattern: #"/Library/(?:Application\\?\s+Support|Caches|HTTPStorages|Logs|LaunchAgents)/(?:[^"'\n;&|]*/)?\.?com\.apple\."#)
+
+    /// Kullanıcının ~/Library klasöründeki bir programı arka planda başlatan satır mı? Programın klasörü
+    /// Apple adını taklit ediyorsa ciddidir: Apple kendi programlarını kabuk dosyasından ya da git
+    /// kancasından başlatmaz (LawfulRAT'in yöntemi, Jamf, Aralık 2026).
+    static func hiddenLibraryLaunch(_ line: String) -> SecuritySeverity? {
+        let range = NSRange(line.startIndex..., in: line)
+        guard toBackground.firstMatch(in: line, range: range) != nil,
+              userLibraryPath.firstMatch(in: line, range: range) != nil else { return nil }
+        return appleLookalikePath.firstMatch(in: line, range: range) != nil ? .critical : .warning
+    }
+
     static func startupFileFindings(_ env: SecurityEnvironment) -> (findings: [SecurityFinding], summary: SecurityCheckSummary) {
         let home = env.home.path
         let files = startupFiles.map(env.inHome) + systemStartupFiles.map(env.system)
@@ -285,7 +317,13 @@ enum CommandChecks {
                 if let verdict = CommandAnalysis.analyze(line), verdict.severity > .info {
                     severity = verdict.severity
                     reason = verdict.reason
-                } else if backgroundLaunch.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil {
+                }
+                if let level = hiddenLibraryLaunch(line), level > severity ?? .info {
+                    severity = level
+                    reason = level == .critical
+                        ? "Her Terminal açılışında, Apple adını taklit eden bir klasördeki programı gizlice başlatan satır."
+                        : "Her Terminal açılışında ~/Library içindeki bir programı arka planda başlatan satır."
+                } else if severity == nil, backgroundLaunch.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil {
                     severity = .warning
                     reason = "Her Terminal açılışında arka planda bir program başlatan satır."
                 }
@@ -295,7 +333,7 @@ enum CommandChecks {
                     area: .commands,
                     severity: severity,
                     title: "Kabuk açılış dosyasında şüpheli satır",
-                    detail: "\(reason)\nDosya: \(shortPath(file.path, home: home)), satır \(number + 1)\nSatır: \(shorten(line, 180))",
+                    detail: "\(reason)\nDosya: \(shortPath(file.path, home: home)), satır \(number + 1)\nSatır: \(SecretMask.command(line))",
                     advice: "Bu satırı sen eklemediysen dosyayı aç ve satırı sil; zararlı yazılımlar kendini her açılışta yeniden başlatmak için buraya yazar.",
                     path: file.path,
                     action: .revealInFinder))

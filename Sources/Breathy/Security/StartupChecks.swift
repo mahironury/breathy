@@ -27,6 +27,12 @@ enum StartupChecks {
         ("Library/Caches/com.apple.finder.monitor", "Finder taklidi yapan bir casus yazılımın klasörü"),
         ("Library/HTTPStorages/com.apple.finder.monitor", "Finder taklidi yapan bir casus yazılımın klasörü"),
         ("Library/Application Support/.com.apple.accountsd", "Hesap hizmeti taklidi yapan gizli klasör (AMOS ailesi)"),
+        ("Library/Application Support/com.apple.updateservice", "Apple güncellemesi taklidi yapan bir uzaktan erişim yazılımının klasörü (LawfulRAT)"),
+        ("Library/Caches/com.apple.softwareupdate/SoftwareUpdate", "Yazılım Güncelleme taklidi yapan bir bilgi hırsızı (DownTheDRAIN)"),
+        ("Library/Caches/com.apple.softwareupdate/suagent", "Yazılım Güncelleme taklidi yapan bir bilgi hırsızı (DownTheDRAIN)"),
+        ("Library/Caches/com.apple.frameworks/com.apple.syslogd", "Sistem hizmeti taklidi yapan bir bilgi hırsızı (DownTheDRAIN)"),
+        ("Library/Caches/com.apple.securityd/com.apple.periodic", "Sistem hizmeti taklidi yapan bir bilgi hırsızı (DownTheDRAIN)"),
+        ("Library/Caches/com.apple.update", "Apple güncellemesi taklidi yapan bir bilgi hırsızı (DownTheDRAIN)"),
         (".agent", "AMOS arka kapısının başlatıcı betiği"),
         (".mainhelper", "AMOS arka kapısının programı"),
         (".helper", "AMOS arka kapısının programı"),
@@ -115,7 +121,7 @@ enum StartupChecks {
         let base = (program as NSString).lastPathComponent
         if interpreters.contains(base) {
             let rest = Array(arguments.dropFirst())
-            if let verdict = CommandAnalysis.analyze(rest.joined(separator: " ")), verdict.severity > .info {
+            if let verdict = CommandAnalysis.analyze(([base] + rest).joined(separator: " ")), verdict.severity > .info {
                 raise(verdict.severity, verdict.reason)
             }
             if let script = rest.first(where: { $0.hasPrefix("/") || $0.hasPrefix("~") }) {

@@ -209,6 +209,8 @@ struct ScanResult: Codable, Sendable {
     /// Klasör boyutları (ev klasörüne göre yol → bayt). Bir sonraki taramada "ne büyüdü?" için.
     /// 0.1 sürümünün kayıtlarında yoktur.
     var folderSizes: [String: Int64]? = nil
+    /// macOS'un izin vermediği klasörler; varsa sonuç eksiktir. Eski kayıtlarda yoktur.
+    var blockedFolders: [String]? = nil
     /// Bir önceki taramadan bu yana büyüyenler, büyükten küçüğe.
     var growth: [GrowthItem]? = nil
     /// Karşılaştırılan önceki taramanın tarihi.

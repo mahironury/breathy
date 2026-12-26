@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import UniformTypeIdentifiers
 
 enum TrashState: Sendable, Equatable {
     case unknown
@@ -58,12 +59,16 @@ final class AppModel {
     /// Son güvenlik denetiminin sonucu (günde bir kez yenilenir).
     private(set) var security: SecurityReport?
     private(set) var isCheckingSecurity = false
+    /// Breathy'nin bu Mac'te bulduğu uyarı ve ciddi bulgular; denetimler arasında kalır (Keşifler).
+    private(set) var discoveries: [Discovery] = []
     /// "Geliştirici koruması" açık mı (Detaylar'daki düğme; varsayılan açık).
     private(set) var devProtection = DevProtection.isOn
     /// Kaldırılmış uygulamalardan Gizlilik ve Güvenlik listelerinde kalan izinler.
     private(set) var permissionLeftovers: [PermissionLeftover] = []
     /// İzin veritabanı okunabildi mi (okunamazsa Tam Disk Erişimi gerekir).
     private(set) var permissionsReadable = true
+    /// Kamera, mikrofon gibi kullanıcıya özel izinler görülebiliyor mu (macOS 27'den beri görülemiyor).
+    private(set) var perUserPermissionsVisible = true
     private(set) var isRemovingPermissions = false
     /// Son boşaltmada Çöp'te kalanlar ve nedeni; panelde Çöp düğmesinin altında durur.
     private(set) var trashNotice: String?
@@ -93,14 +98,22 @@ final class AppModel {
     @ObservationIgnored private var cleanWork: Task<CleanReport, Never>?
     /// Önizleme modunda sonuçlar diske yazılmaz.
     @ObservationIgnored private var persistsResults = true
+    /// Gösterilen liste diskteki kayıttan mı geldi (Breathy'nin önceki açılışından)? O dosyayı başka bir program
+    /// değiştirmiş olabilir: gösterilir ama silmede kullanılmaz, önce yeniden taranır.
+    private(set) var scanIsStored = false
 
-    init(trashService: TrashService = .user, loadStoredScan: Bool = true) {
+    init(trashService: TrashService = .user, loadStoredScan: Bool = true,
+         storedScan: () -> ScanResult? = ResultStore.load) {
         self.trashService = trashService
-        if loadStoredScan, var stored = ResultStore.load() {
+        if loadStoredScan, var stored = storedScan() {
             ignored.apply(to: &stored)
             lastScan = stored
+            scanIsStored = true
         }
-        if loadStoredScan { security = SecurityStore.load() }
+        if loadStoredScan {
+            security = SecurityStore.load()
+            discoveries = DiscoveryLog.load()
+        }
         resetSelection()
         refreshDisk()
         refreshTrash(force: true)
@@ -109,6 +122,7 @@ final class AppModel {
             Task { @MainActor in
                 self?.refreshDisk()
                 self?.checkSecurityIfDue()
+                self?.watchRemediatorIfDue()
             }
         }
         timer.tolerance = 30  // sistem uyanmaları birleştirebilsin
@@ -138,7 +152,13 @@ final class AppModel {
         // İlk güvenlik denetimi açılıştan yarım dakika sonra (açılışı yavaşlatmasın); sonra günde bir.
         Task {
             try? await Task.sleep(for: .seconds(30))
-            checkSecurityIfDue()
+            // Disk izni yenilendiyse uyarısı, yeni sürüm geldiyse yokluğu ertesi günkü denetimi beklemesin.
+            let access = await Task.detached(priority: .utility) { OwnAccessRule.live()?.finding?.id }.value
+            if security != nil, access != security?.findings.first(where: { $0.id.hasPrefix(OwnAccessRule.findingPrefix) })?.id {
+                runSecurityCheck()
+            } else {
+                checkSecurityIfDue()
+            }
             refreshPermissionLeftovers()
         }
 
@@ -177,6 +197,12 @@ final class AppModel {
         Task {
             if !running.isEmpty { try? await Task.sleep(for: .seconds(1)) }
             let url = URL(fileURLWithPath: copy.path)
+            // Liste hazırlandıktan sonra yer ya da içerik değişmiş olabilir: hâlâ aynı eski Breathy mi?
+            guard OldCopies.isStill(copy, bundleID: id) else {
+                show("Bu klasör artık eski Breathy değil; dokunulmadı.")
+                oldCopies = OldCopies.find()
+                return
+            }
             let bytes = FileSize.allocated(url)
             do {
                 try FileManager.default.trashItem(at: url, resultingItemURL: nil)
@@ -223,7 +249,10 @@ final class AppModel {
 
     func refreshDocker() {
         guard docker != .cleaning else { return }
-        Task { docker = await Docker.usage() }
+        Task {
+            let state = await Docker.usage()
+            if docker != .cleaning { docker = state }  // yanıt beklenirken temizlik başlamış olabilir
+        }
     }
 
     /// Kullanılmayan imajlar ve derleme önbelleği. Container'lara ve volume'lara dokunulmaz.
@@ -231,16 +260,19 @@ final class AppModel {
         guard case .ready(let before) = docker else { return }
         docker = .cleaning
         Task {
-            let ok = await Docker.pruneUnused()
+            let result = await Docker.pruneUnused(socket: before.socket)
             let after = await Docker.usage()
             docker = after
             let afterCleanable: Int64 = if case .ready(let usage) = after { usage.cleanable } else { 0 }
             let freed = max(before.cleanable - afterCleanable, 0)
-            if ok {
+            switch result {
+            case .done:
                 addHistory(CleanRecord(date: Date(), kind: .docker, freedBytes: freed, trashedBytes: 0,
                                        items: [], itemCount: 0))
                 celebrate(freed, detail: "Docker'da kullanılmayan imajlar silindi. Docker Desktop yeri birkaç dakika içinde diske geri verir.")
-            } else {
+            case .unreadableSettings:
+                show("Docker temizlenmedi: ~/.docker/config.json okunamadı. Orada korunacak imajlar yazılı olabilir.")
+            case .failed:
                 show("Docker temizliği tamamlanamadı. Docker Desktop açık mı?")
             }
         }
@@ -258,7 +290,7 @@ final class AppModel {
         areas = new
         UsageProfile.save(new)
         if var scan = lastScan {
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            let home = UserHome.path
             scan.removeFindings { !Scanner.isAllowed($0, in: new, home: home) }
             lastScan = scan
             selection = selection.filter { path in scan.findings.contains { $0.path == path } }
@@ -300,7 +332,7 @@ final class AppModel {
     /// Ekran görüntüleri iCloud'a eşitlenen bir klasöre (Masaüstü/Belgeler) mi kaydediliyor?
     var screenshotsGoToICloud: Bool {
         guard iCloud.desktopDocumentsEnabled else { return false }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let home = UserHome.path
         let path = screenshotFolder.path
         return ["Desktop", "Documents"].contains { path == "\(home)/\($0)" || path.hasPrefix("\(home)/\($0)/") }
     }
@@ -441,10 +473,13 @@ final class AppModel {
                 result.compareGrowth(with: lastScan)
                 ignored.apply(to: &result)
                 lastScan = result
+                scanIsStored = false
                 lastCleanReport = nil
                 resetSelection()
                 if persistsResults { ResultStore.save(result) }
-                show("✓ Tarama bitti: \(ByteFormat.string(result.cleanableBytes)) temizlenebilir")
+                show(result.blockedFolders == nil
+                    ? "✓ Tarama bitti: \(ByteFormat.string(result.cleanableBytes)) temizlenebilir"
+                    : "Tarama bitti ama eksik: bazı klasörlere izin yok.")
                 refreshPermissionLeftovers()
             case .failure(let error) where error is CancellationError:
                 show("Tarama iptal edildi.")
@@ -462,6 +497,7 @@ final class AppModel {
     func loadForPreview(_ result: ScanResult) {
         persistsResults = false
         lastScan = result
+        scanIsStored = false
         resetSelection()
     }
 
@@ -534,6 +570,8 @@ final class AppModel {
 
     /// Testlerde ve önizlemede arka plan denetimi çalışmaz; yalnızca gerçek uygulamada açılır.
     @ObservationIgnored private var securityChecksEnabled = false
+    /// macOS'un zararlı yazılım taraması kayıtlarına en son ne zaman bakıldı (açılıştaki denetim de bakar).
+    @ObservationIgnored private var lastRemediatorWatch = Date()
 
     /// "Yok say" denmemiş bulgular, ağırdan hafife.
     var securityFindings: [SecurityFinding] { security?.visible(ignoring: securityIgnored) ?? [] }
@@ -556,7 +594,40 @@ final class AppModel {
             security = report
             guard persistsResults else { return }
             SecurityStore.save(report)
+            discoveries = DiscoveryLog.updated(discoveries, with: report)
+            DiscoveryLog.save(discoveries)
             notifyNewCriticalFindings(report)
+        }
+    }
+
+    /// macOS'un zararlı yazılım taraması sonuçları birkaç saat içinde silindiği için günlük denetimin arasında
+    /// üç saatte bir yalnızca bu kayıtlara bakılır (birkaç saniyelik, şifresiz bir okuma). Yeni bir tespit
+    /// varsa tam denetim başlar; bulgu ve bildirim oradan gelir.
+    func watchRemediatorIfDue() {
+        guard securityChecksEnabled, persistsResults, !isCheckingSecurity,
+              Date().timeIntervalSince(lastRemediatorWatch) >= RemediatorChecks.watchInterval else { return }
+        lastRemediatorWatch = Date()
+        let known = Set(security?.findings.map(\.id) ?? [])
+        Task {
+            let detections = await Task.detached(priority: .utility) { RemediatorChecks.watch() }.value
+            if !detections.subtracting(known).isEmpty { runSecurityCheck() }
+        }
+    }
+
+    /// Keşifleri, kişisel bilgileri gizlenmiş bir Markdown dosyası olarak kaydeder.
+    func exportDiscoveries() {
+        let panel = NSSavePanel()
+        panel.title = "Keşifleri dışa aktar"
+        panel.nameFieldStringValue = "Breathy keşifleri.md"
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let entries = discoveries
+        Task.detached(priority: .userInitiated) {
+            let text = DiscoveryLog.markdown(entries, privateWords: DiscoveryLog.livePrivateWords(),
+                                             home: UserHome.path, now: Date())
+            try? Data(text.utf8).write(to: url, options: .atomic)
+            await MainActor.run { NSWorkspace.shared.activateFileViewerSelecting([url]) }
         }
     }
 
@@ -589,6 +660,7 @@ final class AppModel {
     func showSecurityForPreview(_ report: SecurityReport) {
         persistsResults = false
         security = report
+        if discoveries.isEmpty { discoveries = DiscoveryLog.updated([], with: report) }
     }
 
     // MARK: - Kaldırılan uygulamaların izinleri
@@ -596,10 +668,11 @@ final class AppModel {
     func refreshPermissionLeftovers() {
         guard securityChecksEnabled else { return }
         Task {
-            let home = FileManager.default.homeDirectoryForCurrentUser
+            let home = UserHome.url
             let result = await Task.detached(priority: .utility) { PermissionLeftovers.find(home: home) }.value
             permissionLeftovers = result.leftovers
             permissionsReadable = result.readable
+            perUserPermissionsVisible = result.perUserVisible
         }
     }
 
@@ -616,13 +689,14 @@ final class AppModel {
         isRemovingPermissions = true
         permissionMessage = nil
         Task {
-            let home = FileManager.default.homeDirectoryForCurrentUser
+            let home = UserHome.url
             let result = await Task.detached(priority: .userInitiated) {
                 PermissionLeftovers.remove(removable)
                 return PermissionLeftovers.find(home: home)
             }.value
             permissionLeftovers = result.leftovers
             permissionsReadable = result.readable
+            perUserPermissionsVisible = result.perUserVisible
             isRemovingPermissions = false
             let message = Self.permissionRemovalMessage(asked: removable, remaining: result.leftovers)
             permissionMessage = message
@@ -766,16 +840,25 @@ extension AppModel {
         clean(selectedFindings(in: category), kind: .selection)
     }
 
+    /// Temizlik düğmelerine basılınca, onaydan önce: liste önceki açılıştan kaldıysa silmek yerine yeniden tarar.
+    /// Döndürdüğü: temizliğe geçilebilir mi?
+    func readyToClean() -> Bool {
+        guard scanIsStored else { return true }
+        show("Bu liste Breathy'nin önceki açılışından kalma. Önce yeniden taranıyor; bitince tekrar bas.")
+        startScan()
+        return false
+    }
+
     private func clean(_ selected: [Finding], kind: CleanRecord.Kind) {
-        guard cleanWork == nil, !isScanning, let scan = lastScan, !selected.isEmpty else { return }
+        guard cleanWork == nil, !isScanning, let scan = lastScan, !selected.isEmpty, readyToClean() else { return }
         // Geliştirici verisi (simülatör, emülatör, yapay zekâ geçmişi ya da modeli) seçildiyse ayrı onay.
         let guarded = selected.filter { $0.devGuard != nil }
         if !guarded.isEmpty, !Self.confirmDeveloperData(guarded) { return }
 
         let cleaner = Cleaner(
-            home: FileManager.default.homeDirectoryForCurrentUser,
+            home: UserHome.url,
             appDirs: [URL(fileURLWithPath: "/Applications"),
-                      FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications")],
+                      UserHome.url.appending(path: "Applications")],
             runningApps: RunningApps.snapshot()
         )
         cleanProgress = CleanProgress(total: selected.count)
@@ -796,7 +879,7 @@ extension AppModel {
         Task {
             var report = await work.value
             if !report.needsAuthorization.isEmpty {
-                report = await trashWithAuthorization(report)
+                report = await trashWithAuthorization(report, cleaner: cleaner)
             }
             cleanWork = nil
             cleanProgress = nil
@@ -831,17 +914,18 @@ extension AppModel {
     /// macOS'un şifre penceresinde Breathy'nin adı yazmaz (işi Finder yapar); bu yüzden
     /// önce Breathy kendi adıyla ne isteneceğini ve açılacak pencerede ne yazacağını söyler. Böylece kullanıcı
     /// beklemediği bir şifre penceresini (zararlı yazılımların sahte pencereleri gibi) ayırt edebilir.
-    private func trashWithAuthorization(_ report: CleanReport) async -> CleanReport {
+    private func trashWithAuthorization(_ report: CleanReport, cleaner: Cleaner) async -> CleanReport {
         var report = report
-        let urls = report.needsAuthorization.map { URL(fileURLWithPath: $0) }
-        guard Self.confirmAuthorization(for: urls) else {
+        guard Self.confirmAuthorization(for: report.needsAuthorization) else {
             for path in report.needsAuthorization {
                 report.failed.append(CleanIssue(path: path, reason: "Yönetici izni istenmedi (vazgeçildi)"))
             }
             report.needsAuthorization = []
             return report
         }
-        let moved: Set<String> = await withCheckedContinuation { continuation in
+        // Uyarı ekrandayken yer değişmiş olabilir: şifre istenmeden hemen önce yeniden denetlenir.
+        let urls = report.needsAuthorization.map { URL(fileURLWithPath: $0) }.filter(cleaner.canAuthorize)
+        let moved: Set<String> = urls.isEmpty ? [] : await withCheckedContinuation { continuation in
             NSWorkspace.shared.recycle(urls) { @Sendable result, _ in  // herhangi bir kuyrukta çağrılabilir
                 continuation.resume(returning: Set(result.keys.map(\.path)))
             }
@@ -889,10 +973,10 @@ extension AppModel {
     }
 
     /// Şifre penceresinden önce Breathy'nin kendi uyarısı. Testlerde ve önizlemede sorulmaz.
-    private static func confirmAuthorization(for urls: [URL]) -> Bool {
+    private static func confirmAuthorization(for paths: [String]) -> Bool {
         guard Bundle.main.bundleIdentifier != nil, NSApp != nil else { return true }
-        let names = urls.prefix(3).map(\.lastPathComponent).joined(separator: ", ")
-            + (urls.count > 3 ? " ve \(urls.count - 3) öğe daha" : "")
+        let names = paths.prefix(3).joined(separator: ", ")
+            + (paths.count > 3 ? " ve \(paths.count - 3) öğe daha" : "")
         let alert = NSAlert()
         alert.messageText = "Breathy: yönetici izni gerekecek"
         alert.informativeText = """

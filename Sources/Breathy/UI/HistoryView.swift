@@ -6,7 +6,7 @@ private let turkish = Locale(identifier: "tr_TR")
 /// Temizlik geçmişi: ne, ne zaman silindi; ne kadar yer açıldı; hangileri Çöp'e gitti.
 struct HistoryView: View {
     let model: AppModel
-    private var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
+    private var home: String { UserHome.path }
 
     var body: some View {
         let records = model.history

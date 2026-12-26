@@ -27,7 +27,7 @@ enum LoginItem {
     /// Sadece /Applications ya da ~/Applications'taki kopya oturum açma öğesi olur;
     /// derleme klasöründeki geçici kopyalar olmaz.
     static var isInstalledCopy: Bool {
-        isInstallLocation(Bundle.main.bundlePath, home: FileManager.default.homeDirectoryForCurrentUser.path)
+        isInstallLocation(Bundle.main.bundlePath, home: UserHome.path)
     }
 
     static func isInstallLocation(_ bundlePath: String, home: String) -> Bool {

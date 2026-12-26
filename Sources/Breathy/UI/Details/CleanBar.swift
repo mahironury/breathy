@@ -32,6 +32,8 @@ struct CleanBar: View {
                 Button("Durdur") { model.cancelCleaning() }
             } else if let report = model.lastCleanReport {
                 reportView(report)
+            } else if model.scanIsStored {
+                storedView
             } else {
                 selectionView
             }
@@ -65,6 +67,24 @@ struct CleanBar: View {
         let delete = selected.filter { $0.risk == .safe }
         let trash = selected.filter { $0.risk == .review }
         return (delete.count, delete.reduce(0) { $0 + $1.bytes }, trash.count, trash.reduce(0) { $0 + $1.bytes })
+    }
+
+    /// Liste önceki açılıştan kaldıysa silmede kullanılmaz: seçim yerine yeniden tarama düğmesi.
+    private var storedView: some View {
+        Group {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Bu liste önceki açılıştan kalma").font(.headline)
+                Text("Temizlemeden önce yeniden tara; o arada dosyalar değişmiş olabilir.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button { model.startScan() } label: { Label("Yeniden tara", systemImage: "arrow.clockwise") }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(model.isScanning || model.trash == .needsPermission)
+                .keyboardShortcut(.defaultAction)
+        }
     }
 
     private var selectionView: some View {

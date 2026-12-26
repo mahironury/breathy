@@ -93,7 +93,7 @@ extension Scanner {
         if let area = finding.category.area, !areas.contains(area) { return false }
         if [.devTools, .games].contains(finding.category), finding.path.hasPrefix(home + "/"),
            let known = knownApp(containing: String(finding.path.dropFirst(home.count + 1))) {
-            return !known.tool.areas.isDisjoint(with: areas)
+            return known.tool.isScanned(in: areas)
         }
         return true
     }

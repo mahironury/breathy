@@ -57,9 +57,11 @@ struct PermissionLeftoversView: View {
             if !model.permissionsReadable {
                 ContentUnavailableView("İzinler okunamadı", systemImage: "lock",
                                        description: Text("Breathy'ye Tam Disk Erişimi ver: Sistem Ayarları → Gizlilik ve Güvenlik → Tam Disk Erişimi."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.isEmpty {
                 ContentUnavailableView("Kalıntı yok", systemImage: "checkmark.circle",
                                        description: Text("Silinmiş uygulamalardan kalan bir izin bulunmadı."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(items) { item in
                     HStack(alignment: .top, spacing: 10) {
@@ -85,6 +87,16 @@ struct PermissionLeftoversView: View {
                     .padding(.vertical, 4)
                 }
                 .listStyle(.inset)
+            }
+            if model.permissionsReadable && !model.perUserPermissionsVisible {
+                Divider()
+                Text("Kamera, mikrofon ve otomasyon gibi kullanıcıya özel izinler burada görünmez: macOS 27'den beri bunları yalnızca macOS okuyabiliyor. Sistem Ayarları → Gizlilik ve Güvenlik'ten bakabilirsin.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
             }
         }
         .frame(minWidth: 560, minHeight: 380)

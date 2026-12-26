@@ -17,7 +17,7 @@ extension ScanEnvironment {
     /// Gerçek Mac için ortam. Açık uygulamaların listesi tarama başlarken alınır.
     @MainActor
     static func live(areas: Set<UsageArea> = UsageProfile.load()) -> ScanEnvironment {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = UserHome.url
         let running = RunningApps.snapshot()
         return ScanEnvironment(
             home: home,

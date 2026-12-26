@@ -66,7 +66,8 @@ enum VerifyUpdateTool {
             var report: [String: String] = ["current": Updater.currentVersion]
             do {
                 try fm.createDirectory(at: work, withIntermediateDirectories: true)
-                let app = try Updater.prepare(zip: zip, in: work, requireNewerThan: nil)
+                guard let requirement = Updater.ownRequirement() else { throw UpdateError.unsignedCurrentApp }
+                let app = try Updater.prepare(Data(contentsOf: zip), in: work, requirement: requirement, newerThan: nil)
                 report["ok"] = "true"
                 report["version"] = Bundle(url: app)?.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
             } catch {

@@ -295,7 +295,10 @@ extension Scanner {
         for event in (try? fm.contentsOfDirectory(at: library, includingPropertiesForKeys: nil)) ?? [] {
             for target in targets {
                 let dir = event.appending(path: target.rel)
-                guard fm.fileExists(atPath: dir.path) else { continue }
+                // Kütüphanedeki kısa yollar izlenmez: indirilen bir arşivdeki kısa yol başka bir klasörü gösterebilir.
+                guard fm.fileExists(atPath: dir.path),
+                      (try? dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+                      PathGuard.diskRefusal(dir, home: env.home, appDirs: env.applicationDirs) == nil else { continue }
                 try ctx.checkpoint(dir)
                 let bytes = try measure(dir, ctx)
                 guard bytes >= limits.minItemBytes,

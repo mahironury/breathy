@@ -30,6 +30,9 @@ enum PathGuard {
         "Library/Containers", "Library/Group Containers", "Library/Developer",
     ]
 
+    private static let protectedFolded = protectedRelative.map(fold)
+    private static let undeletableFolded = Set(undeletableRelative.map(fold))
+
     /// Tarama sırasında bu klasörün içine girilebilir mi?
     static func isWalkable(_ url: URL, home: URL) -> Bool {
         guard let rel = relativePath(of: url, home: home) else { return true }
@@ -43,7 +46,7 @@ enum PathGuard {
         if url.pathComponents.contains(where: { $0.lowercased().hasSuffix(".photoslibrary") }) { return false }
 
         if let rel = relativePath(of: url, home: home) {
-            if rel.isEmpty || undeletableRelative.contains(rel) || isProtected(rel) { return false }
+            if rel.isEmpty || undeletableFolded.contains(rel) || isProtected(rel) { return false }
             return true
         }
         // Ev klasörü dışında sadece uygulama klasörlerindeki .app paketleri.
@@ -54,10 +57,60 @@ enum PathGuard {
         return false
     }
 
+    // MARK: - Diske bakan denetim
+
+    /// Yolun yazılışına değil, diskte gerçekte nereye gittiğine bakar; silmeye engel varsa nedenini döndürür.
+    /// `canDelete` yalnızca metne bakar: taramadan sonra üst klasörlerden biri kısa yola (sembolik bağ)
+    /// çevrilirse aynı yol bambaşka bir klasörü gösterir. Silmeden hemen önce çağrılır.
+    static func diskRefusal(_ url: URL, home: URL, appDirs: [URL]) -> String? {
+        let path = normalize(url)
+        // Ev klasöründen (ya da uygulama klasöründen) öğeye kadar inen klasörler.
+        guard let base = ([home] + appDirs).map(normalize).first(where: { path.hasPrefix($0 + "/") }) else {
+            return "Korunan konum"
+        }
+        let protected = identities(protectedRelative, home: home)
+        var current = base
+        let components = path.dropFirst(base.count + 1).split(separator: "/")
+        for (index, component) in components.enumerated() {
+            current += "/" + component
+            var info = stat()
+            guard lstat(current, &info) == 0 else { return "Zaten yok" }
+            let id = Identity(info)
+            if protected.contains(id) { return "Korunan konum" }
+            if index == components.count - 1 {
+                if identities(Array(undeletableRelative) + [""], home: home).contains(id) { return "Korunan konum" }
+            } else if info.st_mode & S_IFMT != S_IFDIR {
+                return "Üst klasörlerden biri kısa yol; gerçek yeri başka"
+            }
+        }
+        return nil
+    }
+
+    /// Dosya sistemindeki kimlik: harf büyüklüğü, yazılış ya da kısa yol farkı bunu değiştirmez.
+    private struct Identity: Hashable {
+        let device: dev_t
+        let inode: ino_t
+        init(_ info: stat) { device = info.st_dev; inode = info.st_ino }
+    }
+
+    private static func identities(_ relative: [String], home: URL) -> Set<Identity> {
+        let base = normalize(home)
+        return Set(relative.compactMap { rel in
+            var info = stat()
+            return stat(rel.isEmpty ? base : base + "/" + rel, &info) == 0 ? Identity(info) : nil
+        })
+    }
+
     // MARK: -
 
+    /// macOS diski büyük-küçük harf ayırmaz ("library/Mail" ile "Library/Mail" aynı klasördür).
+    private static func fold(_ text: String) -> String {
+        text.precomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil)
+    }
+
+    /// `rel`: `relativePath`ten gelen, harf farkı giderilmiş yol.
     private static func isProtected(_ rel: String) -> Bool {
-        protectedRelative.contains { rel == $0 || rel.hasPrefix($0 + "/") }
+        protectedFolded.contains { rel == $0 || rel.hasPrefix($0 + "/") }
     }
 
     /// Sadece metin üzerinden "." ve ".." çözümlemesi. `standardizedFileURL` kullanılmaz:
@@ -74,10 +127,10 @@ enum PathGuard {
         return "/" + parts.joined(separator: "/")
     }
 
-    /// Ev klasörünün içindeyse göreli yol ("" = ev klasörünün kendisi), değilse nil.
+    /// Ev klasörünün içindeyse göreli yol ("" = ev klasörünün kendisi), değilse nil. Harf farkı giderilmiştir.
     private static func relativePath(of url: URL, home: URL) -> String? {
-        let path = normalize(url)
-        let homePath = normalize(home)
+        let path = fold(normalize(url))
+        let homePath = fold(normalize(home))
         if path == homePath { return "" }
         guard path.hasPrefix(homePath + "/") else { return nil }
         return String(path.dropFirst(homePath.count + 1))

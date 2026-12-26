@@ -32,7 +32,7 @@ enum SecurityArea: String, Codable, CaseIterable, Sendable {
         case .startup: "Açılışta çalışanlar"
         case .apps: "Uygulamalar"
         case .remote: "Uzaktan erişim ve hesaplar"
-        case .browser: "Tarayıcı eklentileri"
+        case .browser: "Tarayıcılar"
         case .protections: "Temel korumalar"
         }
     }
@@ -55,11 +55,14 @@ enum SecurityAction: String, Codable, Sendable {
     case openSharingSettings
     case openLoginItemsSettings
     case openPrivacySecuritySettings
+    /// Breathy'nin kendi Tam Disk Erişimi kaydını silip Sistem Ayarları'nı açar (önce sorar).
+    case renewFullDiskAccess
     case openFileVaultSettings
     case openFirewallSettings
     case openNetworkSettings
     case openUsersSettings
     case openProfilesSettings
+    case openSoftwareUpdateSettings
 }
 
 struct SecurityFinding: Codable, Identifiable, Hashable, Sendable {
@@ -121,6 +124,8 @@ struct CodeSignature: Equatable, Sendable {
     let kind: Kind
     var teamID: String?
     var identifier: String?
+    /// Geliştiricinin imzayı attığı an (imzadaki zaman damgası); yoksa nil.
+    var signedAt: Date?
 
     static let unsigned = CodeSignature(kind: .unsigned)
     static let notCode = CodeSignature(kind: .notCode)

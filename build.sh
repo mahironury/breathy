@@ -9,11 +9,16 @@
 # İmza: scripts/setup-signing.sh ile oluşturulan "Breathy Local Signing" sertifikası varsa
 # onunla imzalar (macOS, Tam Disk Erişimi iznini derlemeler arasında hatırlar).
 # Yoksa geçici (ad-hoc) imza kullanır.
+# "--options runtime" (Hardened Runtime): başka bir program bu derlemenin içine kod yükleyemez.
+# MIN_BUILD: imzadaki kimlik kuralı yalnızca bu derlemeyi ve sonrasını kapsar. macOS izni bu kuralla
+# saklar; izin yenilendiğinde daha eski kopyalar onu kullanamaz. Yalnızca izin kullanan bir koruma
+# eklendiğinde yükseltilir (o zaman herkesin izni bir kez yenilemesi gerekir), asla düşürülmez.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 APP_NAME="Breathy"
 SIGN_ID="${BREATHY_SIGN_ID:-Breathy Local Signing}"
+MIN_BUILD=20
 APP_DIR="build/${APP_NAME}.app"
 INSTALL_DIR="$HOME/Applications"
 RUN=1
@@ -56,11 +61,17 @@ cp Resources/Info.plist "$APP_DIR/Contents/Info.plist"
 
 if security find-identity -p codesigning 2>/dev/null | grep -q "\"${SIGN_ID}\""; then
   echo "▸ İmzalanıyor: ${SIGN_ID}"
-  codesign --force --sign "$SIGN_ID" "$APP_DIR"
+  BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Resources/Info.plist)"
+  LEAF="$(security find-certificate -c "$SIGN_ID" -Z | awk '/SHA-1/{print $3; exit}')"
+  [[ "$BUILD" =~ ^[0-9]+$ && "$BUILD" -ge "$MIN_BUILD" ]] || { echo "✗ Derleme numarası en az ${MIN_BUILD} olmalı: ${BUILD}" >&2; exit 1; }
+  [[ "$LEAF" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo "✗ '${SIGN_ID}' sertifikasının parmak izi okunamadı" >&2; exit 1; }
+  RULE="identifier \"com.breathy.app\" and certificate leaf = H\"${LEAF}\" and info[CFBundleVersion] >= \"${MIN_BUILD}\""
+  codesign --force --options runtime -r="designated => ${RULE}" --sign "$SIGN_ID" "$APP_DIR"
+  codesign --verify --strict -R="$RULE" "$APP_DIR"
 else
   echo "⚠︎ '${SIGN_ID}' sertifikası yok; geçici (ad-hoc) imza kullanılıyor."
   echo "  Tam Disk Erişimi her derlemede sıfırlanır. Düzeltmek için: scripts/setup-signing.sh"
-  codesign --force --sign - "$APP_DIR"
+  codesign --force --options runtime --sign - "$APP_DIR"
 fi
 
 if [[ $RUN -eq 0 ]]; then
