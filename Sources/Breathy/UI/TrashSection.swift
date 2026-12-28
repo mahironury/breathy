@@ -84,21 +84,15 @@ struct TrashSection: View {
 }
 
 /// Tam Disk Erişimi verilmemişse gösterilen kısa rehber.
-private struct PermissionCard: View {
+struct PermissionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Çöp'ü görebilmem için izin gerekiyor", systemImage: "lock.fill")
                 .font(.callout.weight(.semibold))
-            Text("Sistem Ayarları → Gizlilik ve Güvenlik → **Tam Disk Erişimi**'nde Breathy'yi aç. Listede yoksa \"Breathy'yi Göster\"e bas ve uygulamayı listeye sürükle.")
+            Text(SystemLinks.fullDiskAccessSteps())
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let hint = SystemLinks.limitedAccessHint() {
-                Text(hint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             HStack {
                 Button("Ayarları Aç") { SystemLinks.openFullDiskAccess() }
                 Button("Breathy'yi Göster") { SystemLinks.revealApp() }

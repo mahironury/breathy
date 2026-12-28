@@ -9,10 +9,29 @@ enum SystemLinks {
         "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
     ]
 
-    /// macOS 27.3'ten beri Tam Disk Erişimi verilirken yalnızca bazı klasörler de seçilebiliyor.
-    static func limitedAccessHint(_ version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String? {
-        guard (version.majorVersion, version.minorVersion) >= (27, 3) else { return nil }
-        return "macOS yalnızca belirli klasörleri seçmeni önerirse bütün diske erişimi seç; yoksa tarama eksik kalır."
+    /// macOS 27.3'ten beri izin ekranı farklı: listeye sürüklenemiyor, uygulama "+" ile ekleniyor ve önce yalnızca
+    /// bazı klasörleri seçmek öneriliyor.
+    static func hasFolderChoice(_ version: OperatingSystemVersion) -> Bool {
+        (version.majorVersion, version.minorVersion) >= (27, 3)
+    }
+
+    /// Tam Disk Erişimi'ni verme adımları. Bağlantı 27.3'te yalnızca "Gizlilik ve Güvenlik" sayfasını açabildiği için
+    /// yol baştan yazılır. Ayarlar sistem dilinde göründüğünden düğmelerin İngilizce adları da verilir
+    /// (adlar 27.3.1'in kendi metinlerinden).
+    static func fullDiskAccessSteps(
+        _ version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
+        app: URL = Bundle.main.bundleURL
+    ) -> String {
+        guard hasFolderChoice(version) else {
+            return "Sistem Ayarları → Gizlilik ve Güvenlik → Tam Disk Erişimi'nde Breathy'yi aç. Listede yoksa Finder'da gösterilen Breathy'yi listeye sürükle."
+        }
+        let folder = (app.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+        return """
+        1. Sistem Ayarları → Gizlilik ve Güvenlik → Tam Disk Erişimi (Full Disk Access) sayfasına git.
+        2. Breathy listede kapalıysa aç, yoksa "+" ile ekle. Bulunduğu klasör: \(folder)
+        3. Sorulursa "Klasörleri Seç" (Choose Folders) yerine "Sistem Korumalarını Atla"yı (Bypass System Protections) seç; yalnızca klasör seçersen tarama eksik kalır.
+        4. Çıkan maddeleri onayla ve "Tam Disk Erişimini Aç"a (Turn On Full Disk Access) bas.
+        """
     }
 
     static func openFullDiskAccess() {
@@ -74,7 +93,7 @@ enum SystemLinks {
         NSWorkspace.shared.open(TrashService.user.localTrash)
     }
 
-    /// Breathy.app'i Finder'da seçili göster (izin listesine sürüklemek için).
+    /// Breathy.app'i Finder'da seçili göster (izin listesine eklerken yerini görmek için).
     static func revealApp() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }

@@ -15,7 +15,9 @@ Gereken: macOS 14 (Sonoma) ya da daha yenisi. Apple Silicon ve Intel Mac'lerde �
    Bu sadece ilk açılışta bir kez gerekir.
 
 3) Sağ üstteki rüzgâr simgesine bas. "Çöp'ü görebilmem için izin gerekiyor" kutusunda
-   "Ayarları Aç"a bas ve Tam Disk Erişimi listesinde Breathy'yi aç.
+   "Ayarları Aç"a bas ve kutudaki adımlarla Breathy'ye Tam Disk Erişimi ver.
+   macOS 27.3 ve sonrasında: Breathy'yi "+" ile ekle ve "Klasörleri Seç" yerine
+   "Sistem Korumalarını Atla"yı (Bypass System Protections) seç.
    Sonra paneldeki "Yeniden başlat"a bas.
    (İzin olmadan Breathy hiçbir klasörü taramaz.)
 

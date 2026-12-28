@@ -26,7 +26,15 @@ enum DiskAccess {
         folders.filter { open(home.appending(path: $0.path).path) == EPERM }.map(\.title)
     }
 
-    static func warning(_ blocked: [String]) -> String {
-        "Tarama eksik: macOS şu klasörlere izin vermedi: \(blocked.joined(separator: ", ")). Tam Disk Erişimi'nde Breathy'yi \"−\" ile kaldırıp yeniden ekle ve bütün diske erişim ver."
+    /// macOS 27.3'ten beri yalnızca bazı klasörlere izni olan uygulama Tam Disk Erişimi'nde değil,
+    /// "Dosyalar ve Klasörler" listesinde duruyor.
+    static func warning(
+        _ blocked: [String], _ version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> String {
+        let missing = "Tarama eksik: macOS şu klasörlere izin vermedi: \(blocked.joined(separator: ", "))."
+        guard SystemLinks.hasFolderChoice(version) else {
+            return missing + " Tam Disk Erişimi'nde Breathy'yi \"−\" ile kaldırıp yeniden ekle ve bütün diske erişim ver."
+        }
+        return missing + " Yalnızca bazı klasörlere izin verdiysen Breathy \"Dosyalar ve Klasörler\" (Files & Folders) listesinde durur. Bütün disk için Tam Disk Erişimi'nde (Full Disk Access) \"+\" ile ekle, zaten oradaysa önce \"−\" ile kaldır; sonra \"Sistem Korumalarını Atla\"yı (Bypass System Protections) seç."
     }
 }

@@ -40,12 +40,14 @@ struct OwnAccessRule: Equatable, Sendable {
         let alert = NSAlert()
         alert.messageText = "Breathy: disk iznini yenile"
         alert.informativeText = """
-        Breathy, Tam Disk Erişimi listesindeki kendi eski kaydını silecek ve Sistem Ayarları'nı açacak. Orada Breathy'yi aç. Listede yoksa Finder'da gösterilen Breathy'yi listeye sürükle.
+        Breathy, Tam Disk Erişimi listesindeki kendi eski kaydını silecek ve Sistem Ayarları'nı açacak. İzni yeniden vermek için:
+
+        \(SystemLinks.fullDiskAccessSteps())
 
         Sistem Ayarları bu değişiklik için Touch ID ya da Mac şifreni isteyebilir. O pencereyi Breathy değil, Sistem Ayarları açar.
 
         İzni yeniden verene kadar Breathy tarama yapamaz ve Çöp'ü göremez.
-        """ + (SystemLinks.limitedAccessHint().map { "\n\n" + $0 } ?? "")
+        """
         alert.addButton(withTitle: "Sil ve Ayarları aç")
         alert.addButton(withTitle: "Vazgeç")
         NSApp.activate()
